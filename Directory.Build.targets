@@ -1,0 +1,17 @@
+<Project>
+
+  <!--
+    Microsoft.Web.WebView2 ships a WPF assembly beside its WinForms one. A WinForms-only
+    project picks both up and gets an MSB3277 WindowsBase 4.0-vs-5.0 conflict, which blows
+    the two-warning budget. The target lives here so the App and the test project cannot
+    drift apart; the guard keeps it off WPF projects, which need the reference.
+  -->
+  <Target Name="DropWebView2Wpf"
+          Condition="'$(UseWindowsForms)' == 'true' and '$(UseWPF)' != 'true'"
+          BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="$([System.String]::Copy('%(Identity)').Contains('Microsoft.Web.WebView2.Wpf'))" />
+    </ItemGroup>
+  </Target>
+
+</Project>

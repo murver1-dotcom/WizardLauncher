@@ -1,0 +1,10 @@
+{
+  "servers": [
+    {
+      "id": "wizard",
+      "name": "Wizard Station",
+      "status_url": "https://wizard.station.example/status",
+      "discord_channel_id": null
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+<!-- layer: frontend | responsibility: page shell — tabs, overlays and the script and style includes -->
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Wizard</title>
+  <link rel="stylesheet" href="app.css" />
+  <link rel="stylesheet" href="chrome.css" />
+</head>
+<body>
+  <div id="dust"></div>
+  <div id="app">
+    <header id="topbar" class="topbar">
+      <div class="topbar-left">
+        <div id="music-player" class="music-player is-idle"></div>
+        <div id="brand" class="brand"></div>
+      </div>
+      <nav id="tabs" class="tabs"></nav>
+      <div id="status" class="who"></div>
+    </header>
+    <div class="main">
+      <div id="stage" class="stage"></div>
+    </div>
+  </div>
+  <div id="toast"></div>
+  <script src="field.js"></script>
+  <script src="patch-status.js"></script>
+  <script src="music-player.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

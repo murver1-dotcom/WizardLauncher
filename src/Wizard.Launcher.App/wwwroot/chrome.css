@@ -1,0 +1,321 @@
+/* layer: frontend | responsibility: chrome — dust field, window frame and background video */
+#dust {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: var(--bright, 1);
+  background: #000;
+}
+#dust i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 1.5px rgba(255, 255, 255, 0.9);
+  opacity: 0.95;
+}
+
+#app { filter: none; background: transparent; }
+.main, .stage { background: transparent; }
+/* Keep cards as near-black glass — surface + hairline, no second tint. */
+.card:not(.settings-view) {
+  background: rgba(11, 11, 13, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.card.settings-view,
+.card.servers-view {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.server-detail {
+  background: rgba(17, 17, 20, 0.94) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  box-shadow: none;
+}
+
+.topbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+}
+.topbar-left {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.crumb {
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: #8a8a8a;
+  white-space: nowrap;
+}
+/* Right topbar slot kept empty for grid balance (tabs stay centered). */
+.who {
+  justify-self: end;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.stage { align-items: stretch; padding: 16px 16px 12px; }
+.home {
+  margin: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  justify-content: center;
+  gap: 32px;
+  padding: 24px 24px 12vh;
+}
+.hero { margin: 0; }
+.hero .cosmos {
+  display: block;
+  width: 96px;
+  height: 96px;
+  border-radius: 999px;
+  object-fit: cover;
+  background: #000;
+  transform: translate(0, 0) scale(1);
+  transition: transform 0.18s ease-out;
+  will-change: transform;
+  pointer-events: none;
+}
+.home-gravity .hero {
+  position: relative;
+  z-index: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero .cosmos { transition: none; }
+}
+.wordmark {
+  margin-top: 18px;
+  text-align: center;
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.42em;
+  color: #b9bdc4;
+  text-indent: 0.42em;
+}
+.eyebrow {
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: #8a8a8a;
+  margin-bottom: 18px;
+}
+.page-head { margin: 0 0 24px; }
+.page-head h1 {
+  margin: 0;
+  font-size: 40px;
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  color: #F2F2F2;
+}
+.page-head p { margin: 8px 0 0; color: #8A8A90; font-size: 15px; line-height: 1.5; }
+
+.station-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.server {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "mark name star go"
+    "mark chips chips go";
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 8px;
+  min-height: 72px;
+  padding: 12px 16px;
+  background: #0B0B0D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  overflow: hidden;
+}
+.server::before { display: none; }
+.server-top, .server-foot { display: contents; }
+.server .icon { grid-area: mark; align-self: center; }
+.server-name { grid-area: name; min-width: 0; }
+.server .star-btn { grid-area: star; justify-self: end; }
+.server-chips {
+  grid-area: chips;
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.server .icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: #111114;
+}
+.server .icon svg { opacity: 1; }
+.server-foot button.launch {
+  grid-area: go;
+  align-self: center;
+  justify-self: end;
+  margin: 0;
+  white-space: nowrap;
+  background: #111114;
+  color: #F2F2F2;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  box-shadow: none;
+  transform: none;
+}
+.server .star-btn,
+.server .star-btn:hover:not(:disabled) {
+  width: auto;
+  border-color: transparent;
+  background: transparent;
+}
+
+.account-card {
+  background: #0B0B0D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 16px;
+}
+.account-card::before { display: none; }
+
+.filters { gap: 8px; }
+/* Hide choiceField prefix text ("Хаб", "Язык"…) — the menu button already carries the value.
+   Keep switch labels and RP chips readable (NRP/LRP/MRP/HRP). */
+.filters .picker { font-size: 0; }
+.filters .picker .picker-label,
+.filters .menu-btn,
+.filters .menu-list button,
+.filters .rp-chips .chip {
+  font-size: 13px;
+}
+.filters .rp-chips { gap: 6px; }
+.menu-btn {
+  font-size: 13px;
+  border-radius: 999px;
+  background: #0B0B0D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #8A8A90;
+}
+
+.tune {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  width: 100%;
+  padding: 16px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.tune-title { font-size: 15px; font-weight: 500; letter-spacing: -0.01em; }
+.version-line {
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.section-label {
+  margin: 24px 0 8px;
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  line-height: 1.2;
+  color: #8A8A90;
+}
+
+/* Settings: fill the stage, center a wide two-column shell */
+.card.settings-view {
+  width: 100% !important;
+  max-width: none !important;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.settings-shell {
+  width: 100%;
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px clamp(32px, 6vw, 96px) 56px;
+  box-sizing: border-box;
+}
+.settings-grid {
+  width: min(1120px, 100%);
+  max-width: 1120px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 48px;
+}
+.settings-col .setting {
+  width: 100%;
+  gap: 24px;
+}
+.settings-col .setting input[type="range"] {
+  flex: 1 1 auto;
+  width: auto !important;
+  min-width: 160px;
+}
+.esc {
+  margin-right: 10px;
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: #8a8a8a;
+}
+
+.foot {
+  position: fixed;
+  z-index: 2;
+  left: 32px;
+  right: 28px;
+  bottom: 10px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: #6e6e6e;
+}
+.hub-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.hub-add button { white-space: nowrap; width: auto; }
+#wick { top: auto; bottom: 36px; }

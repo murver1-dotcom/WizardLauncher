@@ -1,0 +1,1 @@
+﻿03-03 done: runbook + evidence. Local server via tunnel needs external address; two-window ban by account+HWID+IP passed on public server, banned window denied on reconnect, neighbour survived. See docs/vault/egress.md.

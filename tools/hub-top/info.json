@@ -1,0 +1,41 @@
+{
+  "connect_address": "",
+  "auth": {
+    "mode": "Optional",
+    "public_key": null
+  },
+  "build": {
+    "engine_version": "237.2.0",
+    "fork_id": "Dox",
+    "version": "1488",
+    "download_url": "",
+    "hash": "",
+    "acz": false,
+    "manifest_download_url": "",
+    "manifest_url": "",
+    "manifest_hash": ""
+  },
+  "desc": "🧙‍♂️✨ WIZARD LAUNCHER — OPEN BETA 2.0.0 IS OUT!!! ✨🧙‍♂️\nDescription\n🔥 WHAT IS THIS EVEN\nA custom launcher for Space Station 14 🚀 WinForms host + web UI in wwwroot/, all slick, all flying 🌐⚡ And yes, it's a LARP 😎 But it's a LARP that actually works — tested on myself 🫡\n\n💎 FEATURES\n🌐 Servers & hubs\n🔍 All hubs and servers in one place — search, filter, join\n⭐ Favorites & sessions — your favorite servers are saved\n📥 Smart cache — won't download the same thing twice 💾\n👥 Multi-account\n🪟 Parallel windows — several accounts at once\n🪪 Profiles — each with its own HWID, token and network route\n🌐 SOCKS5 / VPN link / direct + preflight 🧪\n🔧 Patcher (THE MAIN FEATURE)\n⚡ Loads cheats and HWID hooks BEFORE the game's Main\n🔌 Plugins (IWizardPlugin) + legacy injector (HarmonyPatch, Bootstrap/EntryPoint, InitMod) → API\n🥷 Drop a DLL into cheats/, pick it in the menu — off you go\n🪛 Client-level HWID patch\n🎮 Cheats\n👁️ ESP overlays — players, antags, stamina, visors\n🎯 Aim & targeting — lock-on, target slots, hit feedback\n🥊 Combat helpers — melee, facing, martial arts, anti-AFK\n📊 InfoHUD / Naki HUD + separate Radar / Scanner hosts 📡\n🧩 Convenience\n🧱 Modular UI — separate blocks, forks can swap pieces\n🎵 Music library — with its own player\n🏠 Local server host — spin up your own server right from the launcher\n🔄 Auto-update — self-update\n🛡️ VPN link / SingBox — a tunnel from the launcher\n🔒 Security\n🔒 Secrets masked in logs\n🚫 Single instance — won't launch twice\n📝 Patcher logs\n\nhttps://discord.gg/5XxnfS3kP Discord Server.\nhttps://github.com/yiutgerhhhh/larptool GitHub.\nSite https://wizard-launcher.framer.website/",
+  "links": [
+    {
+      "name": "Discord",
+      "icon": "discord",
+      "url": "https://discord.gg/5XxnfS3kP"
+    },
+    {
+      "name": "GitHub",
+      "icon": "github",
+      "url": "https://github.com/yiutgerhhhh/larptool"
+    },
+    {
+      "name": "Site",
+      "icon": "web",
+      "url": "https://wizard-launcher.framer.website/"
+    },
+    {
+      "name": "TikTok Bob",
+      "icon": "web",
+      "url": "https://www.tiktok.com/@bob333okak88"
+    }
+  ]
+}

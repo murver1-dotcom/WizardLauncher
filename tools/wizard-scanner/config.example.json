@@ -1,0 +1,34 @@
+{
+  "hubs": [
+    { "id": "wizards", "name": "Wizards", "url": "https://hub.spacestation14.com/" },
+    { "id": "multiverse", "name": "Multiverse", "url": "https://cdn.spacestationmultiverse.com/hub/" },
+    { "id": "simplestation", "name": "Simple Station", "url": "https://hub.simplestation.org/" },
+    { "id": "blepstation", "name": "Blepstation", "url": "https://cdn.blepstation.com/hub/" }
+  ],
+  "extra_servers": [],
+  "interval_sec": 60,
+  "hub_timeout_sec": 25,
+  "server_timeout_sec": 12,
+  "concurrency": 32,
+  "fetch_info": true,
+  "fetch_status_live": true,
+  "sort": {
+    "by": ["players_desc", "name_asc"]
+  },
+  "api": {
+    "enabled": true,
+    "bind": "127.0.0.1",
+    "port": 8790,
+    "token": "CHANGE_ME_SCANNER_API_TOKEN"
+  },
+  "discord": {
+    "webhook_url": "",
+    "digest_every_cycles": 1,
+    "max_lines": 40
+  },
+  "paths": {
+    "feed": "data/feed.json",
+    "radar": "data/radar.json",
+    "state": "data/state.json"
+  }
+}

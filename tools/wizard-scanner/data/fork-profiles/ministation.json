@@ -1,0 +1,114 @@
+{
+  "address": "ss14://ss14.ministation.ru:1214",
+  "api_base": "http://ss14.ministation.ru:1214/",
+  "endpoints": {
+    "/": {
+      "http": 404
+    },
+    "status": {
+      "http": 200,
+      "content_type": "application/json",
+      "bytes": 426,
+      "head": "{\"name\":\"\\uD83D\\uDC09 \\u041C\\u0438\\u043D\\u0438-\\u0421\\u0442\\u0430\\u043D\\u0446\\u0438\\u044F | \\u0412\\u043E\\u0439\\u0441-\\u0"
+    },
+    "info": {
+      "http": 200,
+      "content_type": "application/json",
+      "bytes": 3771,
+      "head": "{\"connect_address\":\"udp://ss14.ministation.ru:1214\",\"auth\":{\"mode\":\"Optional\",\"public_key\":\"hPbZtzzfRU7wz/4iT8uyRAGiHCdH"
+    },
+    "admin/info": {
+      "http": 401
+    },
+    "metrics": {
+      "http": 404
+    },
+    "prometheus": {
+      "http": 404
+    },
+    "api": {
+      "http": 404
+    },
+    "hub": {
+      "http": 404
+    }
+  },
+  "status": {
+    "name": "🐉 Мини-Станция | Войс-чат | TTS",
+    "players": 1,
+    "tags": [
+      "region:eu_e",
+      "lang:ru",
+      "rp:med"
+    ],
+    "map": "NTRK Омега",
+    "round_id": 11587,
+    "soft_max_players": 100,
+    "panic_bunker": false,
+    "run_level": 1,
+    "preset": "Высокий+",
+    "round_start_time": "2026-11-18T07:56:42.1941275Z"
+  },
+  "info": {
+    "connect_address": "udp://ss14.ministation.ru:1214",
+    "auth": {
+      "mode": "Optional",
+      "public_key": "hPbZtzzfRU7wz/4iT8uyRAGiHCdHDxZ1t7Fma4rp2Gg="
+    },
+    "build": {
+      "engine_version": "295.0.2",
+      "fork_id": "ministation",
+      "version": "123e708b191eac05339ac40c6c8dcaefbeb25c85",
+      "download_url": "https://cdn.ministation.ru/fork/ministation/version/123e708b191eac05339ac40c6c8dcaefbeb25c85/file/SS14.Client.zip",
+      "hash": "6CD73A7DC2D47537D1B443485B72B2F43CB0B189B35839B6D13F6084ACD81C5C",
+      "acz": false,
+      "manifest_download_url": "https://cdn.ministation.ru/fork/ministation/version/123e708b191eac05339ac40c6c8dcaefbeb25c85/download",
+      "manifest_url": "https://cdn.ministation.ru/fork/ministation/version/123e708b191eac05339ac40c6c8dcaefbeb25c85/manifest",
+      "manifest_hash": "CABAE07448C71772924E2EE63524CFB566966CE5211FD287708B4BA3C0DE527F"
+    },
+    "desc": "🐉 Мини-Станция - русскоязычный проект с упором на безумно динамичный геймплей.\n\n➡️ На сервере присутствуют:\n\n🤖 Глубокая интеграция ии: помощник в ахелпе, нейроигроки и многое другое\n🗳️ Демократия: игроки голосуют за следующий режим и карту\n⚔️ Война станций: Нанотрайзен против Тайпана. Захват точек, десант с орбиты и многое другое\n🪙 Внутриигровая валюта: монеты капают за время в раунде. Можно купить антагонистов и кастомизацию\n📅 Квесты и ежедневные награды\n🔊 Голосовой чат и свой ТТС на 24 голоса\n⚙️ Еженедельный апстрим от Goob-station\n",
+    "links": [
+      {
+        "name": "Discord",
+        "icon": "discord",
+        "url": "https://discord.gg/mini_station"
+      },
+      {
+        "name": "Wiki",
+        "icon": "wiki",
+        "url": "https://wiki.ministation.ru"
+      },
+      {
+        "name": "Telegram",
+        "icon": "telegram",
+        "url": "https://t.me/mini_station"
+      }
+    ]
+  },
+  "status_keys": [
+    "map",
+    "name",
+    "panic_bunker",
+    "players",
+    "preset",
+    "round_id",
+    "round_start_time",
+    "run_level",
+    "soft_max_players",
+    "tags"
+  ],
+  "info_keys": [
+    "auth",
+    "build",
+    "connect_address",
+    "desc",
+    "links"
+  ],
+  "status_extras": {
+    "run_level": 1
+  },
+  "has_connect_address": true,
+  "fork_id": "ministation",
+  "engine_version": "295.0.2",
+  "version": "123e708b191eac05339ac40c6c8dcaefbeb25c85"
+}

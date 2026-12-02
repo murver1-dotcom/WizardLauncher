@@ -1,0 +1,4 @@
+*
+!.gitignore
+!fork-profiles/
+!fork-profiles/**

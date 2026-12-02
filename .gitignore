@@ -1,0 +1,32 @@
+bin/
+obj/
+.vs/
+*.user
+TestResults/
+node_modules/
+artifacts/
+.cursor/debug-*.log
+.cursor/*.txt
+local-servers/*/
+!local-servers/README.md
+.env
+.env.*
+!.env.example
+.cursor/mcp.local.json
+.cursor/discord-token*
+
+# Only public usage/patcher docs are tracked; everything else under docs/ is local-only
+docs/*
+!docs/launcher-en.md
+!docs/launcher-ru.md
+!docs/patcher-en.md
+!docs/patcher-ru.md
+!docs/howto-patcher-hwid-vpn.md
+!docs/plugin-api.md
+!docs/release.md
+
+# Token-bearing configs stay local
+src/Wizard.RadarHost/config/radarhost.json
+src/Wizard.ScannerHost/config/scannerhost.json
+tools/wizard-scanner/config.json
+.playwright-mcp/

@@ -1,0 +1,29 @@
+<!-- layer: ops | responsibility: Windows RadarHost exe — scanner + ghost radar + Discord (not player launcher) -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>Wizard.RadarHost</AssemblyName>
+    <RootNamespace>Wizard.RadarHost</RootNamespace>
+    <ApplicationTitle>Wizard RadarHost</ApplicationTitle>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wizard.Launcher.Core\Wizard.Launcher.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="config\radarhost.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="bots\radar-ghost.scenario.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,29 @@
+{
+  "networks": [
+    {
+      "id": "corvax",
+      "name": "Corvax / GUB",
+      "aliases": ["corvax", "gub", "мини", "mini", "goob"]
+    },
+    {
+      "id": "wizard",
+      "name": "Wizard / Wizards",
+      "aliases": ["wizard", "wizden", "ss14", "wizards"]
+    },
+    {
+      "id": "inmerki",
+      "name": "Inmerki",
+      "aliases": ["inmerki", "импер"]
+    },
+    {
+      "id": "frontier",
+      "name": "Frontier",
+      "aliases": ["frontier", "front"]
+    },
+    {
+      "id": "delta",
+      "name": "Delta V",
+      "aliases": ["delta", "deltav"]
+    }
+  ]
+}

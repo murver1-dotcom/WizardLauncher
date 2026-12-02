@@ -1,0 +1,52 @@
+<!-- layer: game | responsibility: scan DLL — ECS/PVS snapshot → local text log -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ClientBin Condition="'$(ClientBin)' == ''">C:\WizardLauncher-reference\Goob-Station\bin\Content.Client</ClientBin>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RootNamespace>Wizard.Cheats.Scan</RootNamespace>
+    <AssemblyName>Wizard.Cheats.Scan</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wizard.PluginApi\Wizard.PluginApi.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="MonoMod.RuntimeDetour">
+      <HintPath>..\Wizard.Launcher.App\bin\Debug\net10.0-windows\MonoMod.RuntimeDetour.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Content.Client">
+      <HintPath>$(ClientBin)\Content.Client.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Content.Shared">
+      <HintPath>$(ClientBin)\Content.Shared.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Robust.Client">
+      <HintPath>$(ClientBin)\Robust.Client.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Robust.Shared">
+      <HintPath>$(ClientBin)\Robust.Shared.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Robust.Shared.Maths">
+      <HintPath>$(ClientBin)\Robust.Shared.Maths.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Wizard.Cheats.Scan.dll.cheat.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
+

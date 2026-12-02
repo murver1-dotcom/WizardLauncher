@@ -1,0 +1,12 @@
+<!-- layer: game | responsibility: engine-free melee ranking/state types for unit tests and the cheat DLL -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Wizard.Cheats.Melee.Logic</RootNamespace>
+    <AssemblyName>Wizard.Cheats.Melee.Logic</AssemblyName>
+  </PropertyGroup>
+
+</Project>

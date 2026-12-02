@@ -1,0 +1,5 @@
+# Redacted
+
+Former design/chat dump removed during secret scrub (Step 3).
+Contained absolute `C:\Users\<USER>\…` paths and session material.
+Do not restore the original dump into a shared tree.

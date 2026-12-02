@@ -1,0 +1,7 @@
+{
+  "id": "wizard-radar",
+  "name": "Wizard Radar (ingest)",
+  "version": "1.0.0",
+  "contract": "wizard-radar/1",
+  "minEngine": "170.0.0"
+}

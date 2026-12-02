@@ -1,0 +1,7 @@
+{
+  "id": "wizard-scan",
+  "name": "Wizard Scan (ECS/PVS log)",
+  "version": "1.0.0",
+  "contract": "wizard-scan/1",
+  "minEngine": "170.0.0"
+}

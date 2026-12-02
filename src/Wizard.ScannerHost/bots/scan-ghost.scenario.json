@@ -1,0 +1,11 @@
+{
+  "name": "scan-ghost",
+  "jitterMs": 400,
+  "typoChance": 0,
+  "steps": [
+    { "op": "join", "pauseMs": 0, "optional": false },
+    { "op": "wait", "pauseMs": 15000, "optional": true },
+    { "op": "cmd", "pauseMs": 2000, "text": "ghost", "optional": true },
+    { "op": "wait", "pauseMs": 3600000, "optional": true }
+  ]
+}

@@ -1,0 +1,32 @@
+<!-- layer: ops | responsibility: Windows ScannerHost — accounts, proxies, scan DLL, unified text log -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>Wizard.ScannerHost</AssemblyName>
+    <RootNamespace>Wizard.ScannerHost</RootNamespace>
+    <ApplicationTitle>Wizard ScannerHost</ApplicationTitle>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wizard.Launcher.Core\Wizard.Launcher.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="config\scannerhost.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="config\proxies.example.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="config\accounts.example.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="bots\scan-ghost.scenario.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="README.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

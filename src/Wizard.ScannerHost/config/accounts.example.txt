@@ -1,0 +1,4 @@
+# One account per line for Import accounts.txt (UI also has Add+Login).
+# username  password  # optional comment
+# scanner1  secretpass
+# scanner2  otherpass

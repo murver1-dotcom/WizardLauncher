@@ -1,0 +1,2056 @@
+﻿using System.Diagnostics;
+using System.Net;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Security.Cryptography;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Wizard.Launcher;
+
+namespace Wizard.Launcher.Tests;
+
+public sealed class LauncherTests : IDisposable
+{
+    private readonly string _dir;
+    private readonly FakeAuth _auth = new();
+    private readonly FakeHubs _hubs = new();
+    private readonly FakeInfo _info = new();
+    private readonly FakeRunner _runner = new();
+    private readonly FakeWindows _windows = new();
+    private readonly LauncherHost _host;
+    private readonly HttpClient _http;
+
+    public LauncherTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "wizard-tests-" + Guid.NewGuid().ToString("N"));
+        _host = LauncherHost.Start(new LauncherOptions
+        {
+            DataDirectory = _dir,
+            Port = 0,
+            Auth = _auth,
+            Hubs = _hubs,
+            ServerInfo = _info,
+            Runner = _runner,
+            Windows = _windows
+        });
+        _http = new HttpClient { BaseAddress = new Uri(_host.BaseUrl) };
+        _http.DefaultRequestHeaders.Add(ApiAuth.Header, _host.ApiToken);
+    }
+
+    [Fact]
+    public async Task Profiles_guest_and_switch_and_hide_secrets()
+    {
+        var guest = await Post("/v1/profiles", new { type = "guest", username = "Ada" });
+        Assert.Equal("guest", guest.GetProperty("type").GetString());
+        Assert.Equal("Ada", guest.GetProperty("username").GetString());
+        Assert.False(guest.GetProperty("tokenValid").GetBoolean());
+        Assert.False(guest.TryGetProperty("token", out _));
+        Assert.False(guest.TryGetProperty("hwid", out _));
+
+        var random = await Post("/v1/profiles", new { type = "guest" });
+        Assert.False(string.IsNullOrWhiteSpace(random.GetProperty("username").GetString()));
+
+        var list = await Get("/v1/profiles");
+        Assert.Equal(2, list.GetArrayLength());
+        var renamed = await Send(HttpMethod.Patch, "/v1/profiles/" + guest.GetProperty("id").GetGuid(), new { username = "Ada_2" });
+        Assert.Equal("Ada_2", renamed.GetProperty("username").GetString());
+
+        var wizard = await Post("/v1/profiles", new { type = "wizard", username = "Pilot" });
+        var wizardId = wizard.GetProperty("id").GetGuid();
+        Assert.False(wizard.GetProperty("tokenValid").GetBoolean());
+        var pasted = await Send(HttpMethod.Patch, "/v1/profiles/" + wizardId, new { token = "pasted-token-value" });
+        Assert.True(pasted.GetProperty("tokenValid").GetBoolean());
+        Assert.False(pasted.TryGetProperty("token", out _));
+        Assert.DoesNotContain("pasted-token-value", File.ReadAllText(Path.Combine(_dir, "profiles.enc")));
+        var cleared = await Send(HttpMethod.Patch, "/v1/profiles/" + wizardId, new { token = "" });
+        Assert.False(cleared.GetProperty("tokenValid").GetBoolean());
+        var denied = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + guest.GetProperty("id").GetGuid(), new { token = "nope" });
+        Assert.Equal(HttpStatusCode.Conflict, denied.Status);
+        Assert.Equal("wrong_type", denied.Body.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Wizard_login_stores_real_token_shape_and_not_the_password()
+    {
+        var created = await Post("/v1/profiles", new { type = "wizard", username = "temp" });
+        var id = created.GetProperty("id").GetGuid();
+        var login = await Post("/v1/profiles/" + id + "/login", new
+        {
+            username = "Pilot",
+            password = "hunter2-password",
+            authUrl = "https://auth.spacestation14.com/"
+        });
+        Assert.Equal("11111111-1111-1111-1111-111111111111", login.GetProperty("userId").GetGuid().ToString());
+        Assert.True(login.TryGetProperty("expireTime", out _));
+        Assert.False(login.TryGetProperty("token", out _));
+
+        var listed = await Get("/v1/profiles");
+        var text = listed.GetRawText();
+        Assert.DoesNotContain("secret-token-value", text);
+        Assert.DoesNotContain("hunter2-password", text);
+        var detail = await Get("/v1/profiles/" + id);
+        Assert.True(detail.GetProperty("tokenValid").GetBoolean());
+        Assert.Equal("Pilot", detail.GetProperty("username").GetString());
+        Assert.DoesNotContain("secret-token-value", detail.GetRawText());
+
+        var raw = File.ReadAllText(Path.Combine(_dir, "profiles.enc"));
+        Assert.DoesNotContain("secret-token-value", raw);
+        Assert.DoesNotContain("hunter2-password", raw);
+
+        var logout = await _http.PostAsync("/v1/profiles/" + id + "/logout", null);
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        detail = await Get("/v1/profiles/" + id);
+        Assert.False(detail.GetProperty("tokenValid").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Alt_hub_login_uses_its_auth_url()
+    {
+        var created = await Post("/v1/profiles", new { type = "alt_hub" });
+        var id = created.GetProperty("id").GetGuid();
+        Assert.Equal(KnownUrls.WizardsAuth, created.GetProperty("authUrl").GetString());
+
+        await Post("/v1/profiles/" + id + "/login", new { username = "A", password = "B" });
+        Assert.Equal(KnownUrls.WizardsAuth, _auth.LastAuthUrl);
+
+        await Post("/v1/profiles/" + id + "/login", new
+        {
+            username = "Alt",
+            password = "secret",
+            authUrl = "https://auth.example.com/"
+        });
+        Assert.Equal("https://auth.example.com/", _auth.LastAuthUrl);
+        var detail = await Get("/v1/profiles/" + id);
+        Assert.Equal("https://auth.example.com/", detail.GetProperty("authUrl").GetString());
+    }
+
+    [Fact]
+    public async Task Multiverse_key_is_a_real_p256_key_and_private_key_stays_off_the_list()
+    {
+        var created = await Post("/v1/profiles", new { type = "multiverse" });
+        var id = created.GetProperty("id").GetGuid();
+        var made = await Post("/v1/profiles/" + id + "/mv-key", new { username = "Key_User" });
+        Assert.Equal("Key_User", made.GetProperty("username").GetString());
+        var publicPem = made.GetProperty("publicKey").GetString();
+        Assert.Contains("BEGIN PUBLIC KEY", publicPem);
+        Assert.False(made.TryGetProperty("privateKey", out _));
+
+        var list = await Get("/v1/profiles");
+        Assert.DoesNotContain("BEGIN EC PRIVATE KEY", list.GetRawText());
+        var backup = await Get("/v1/profiles/" + id + "/mv-key");
+        var privatePem = backup.GetProperty("privateKey").GetString()!;
+        Assert.Contains("BEGIN", privatePem);
+        var (hash, _) = MvKeys.SharedSecret(Convert.ToBase64String(new byte[32]));
+        var jwt = MvKeys.CreateJwt(publicPem!, privatePem, "Key_User", Convert.ToBase64String(new byte[32]), hash);
+        Assert.True(MvKeys.VerifyJwt(publicPem!, jwt));
+
+        var again = await SendRaw(HttpMethod.Post, "/v1/profiles/" + id + "/mv-key", new { username = "Other" });
+        Assert.Equal(HttpStatusCode.Conflict, again.Status);
+        Assert.Equal("key_exists", again.Body.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Rejects_hwid_proxy_and_guest_token_routes()
+    {
+        var denied = await SendRaw(HttpMethod.Post, "/v1/profiles", new { type = "guest", username = "A", hwid = "nope" });
+        Assert.Equal(HttpStatusCode.BadRequest, denied.Status);
+        Assert.Equal("rejected_field", denied.Body.GetProperty("error").GetString());
+
+        var guest = await Post("/v1/profiles", new { type = "guest", username = "Bee" });
+        var id = guest.GetProperty("id").GetGuid();
+        foreach (var path in new[]
+                 {
+                     "/v1/profiles/" + id + "/hwid/generate",
+                     "/v1/profiles/" + id + "/guest-token/generate",
+                     "/v1/proxy/test",
+                     "/v1/proxy",
+                     "/v1/geoip"
+                 })
+        {
+            var response = await SendRaw(HttpMethod.Post, path, new { });
+            Assert.Equal(HttpStatusCode.NotFound, response.Status);
+        }
+    }
+
+    [Fact]
+    public async Task Hubs_merge_and_require_a_trailing_slash()
+    {
+        var bad = await SendRaw(HttpMethod.Post, "/v1/hubs", new { url = "https://example.com/hub" });
+        Assert.Equal("invalid_hub", bad.Body.GetProperty("error").GetString());
+
+        var added = await Post("/v1/hubs", new { url = "https://example.com/hub/" });
+        Assert.Equal("https://example.com/hub/", added.GetProperty("url").GetString());
+
+        var servers = await Get("/v1/servers");
+        var shared = servers.EnumerateArray().Single(s => s.GetProperty("address").GetString()!.StartsWith("ss14://shared"));
+        Assert.Equal(KnownUrls.DefaultHubs.Length + 1, shared.GetProperty("hubs").GetArrayLength());
+        Assert.Equal("Shared", shared.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Graph_endpoint_returns_nodes_links_and_no_secrets()
+    {
+        var hub = await Post("/v1/hubs", new { url = "https://example.com/hub/" });
+        var hubId = hub.GetProperty("id").GetGuid();
+        await Get("/v1/servers"); // Р·Р°РїРѕР»РЅСЏРµРј РєСЌС€ Р±СЂР°СѓР·РµСЂР° СЃРµСЂРІРµСЂРѕРІ
+        var guest = await Post("/v1/profiles", new { type = "guest", username = "Graphy" });
+        var guestId = guest.GetProperty("id").GetGuid();
+        var session = await Post("/v1/sessions", new { profileId = guestId, address = "ss14://alpha.example" });
+        try
+        {
+            var raw = await SendRaw(HttpMethod.Get, "/v1/graph", null);
+            Assert.Equal(HttpStatusCode.OK, raw.Status);
+            var graph = raw.Body;
+            Assert.Equal(JsonValueKind.Array, graph.GetProperty("nodes").ValueKind);
+            Assert.Equal(JsonValueKind.Array, graph.GetProperty("links").ValueKind);
+            Assert.True(graph.GetProperty("nodes").GetArrayLength() <= 300);
+
+            var text = graph.GetRawText();
+            Assert.DoesNotContain("token", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("password", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("mvPrivateKey", text, StringComparison.OrdinalIgnoreCase);
+
+            var nodes = graph.GetProperty("nodes");
+            var hubNode = nodes.EnumerateArray().Single(n => n.GetProperty("id").GetString() == "hub:" + hubId);
+            Assert.True(hubNode.GetProperty("active").GetBoolean());
+            var serverNode = nodes.EnumerateArray().Single(n =>
+                n.GetProperty("id").GetString() == "server:ss14://alpha.example");
+            Assert.Equal(2, serverNode.GetProperty("players").GetInt32());
+            var profileNode = nodes.EnumerateArray().Single(n =>
+                n.GetProperty("id").GetString() == "profile:" + guestId);
+            Assert.Equal("guest", profileNode.GetProperty("kind").GetString());
+            var sessionNode = nodes.EnumerateArray().Single(n =>
+                n.GetProperty("id").GetString() == "session:" + session.GetProperty("windowId").GetGuid());
+            Assert.Contains("Graphy @ Alpha", sessionNode.GetProperty("label").GetString());
+
+            var links = graph.GetProperty("links");
+            Assert.Contains(links.EnumerateArray(), l =>
+                l.GetProperty("kind").GetString() == "hub"
+                && l.GetProperty("source").GetString() == "hub:" + hubId
+                && l.GetProperty("target").GetString() == "server:ss14://alpha.example");
+            Assert.Contains(links.EnumerateArray(), l =>
+                l.GetProperty("kind").GetString() == "played"
+                && l.GetProperty("target").GetString() == "profile:" + guestId);
+            Assert.Contains(links.EnumerateArray(), l =>
+                l.GetProperty("kind").GetString() == "running"
+                && l.GetProperty("source").GetString() == "profile:" + guestId
+                && l.GetProperty("target").GetString() == "session:" + session.GetProperty("windowId").GetGuid());
+        }
+        finally
+        {
+            await _http.DeleteAsync("/v1/sessions/" + session.GetProperty("windowId").GetGuid());
+        }
+    }
+
+    [Fact]
+    public async Task Two_profiles_can_join_one_server_and_a_guest_cannot_join_required()
+    {
+        var first = await Post("/v1/profiles", new { type = "guest", username = "One" });
+        var second = await Post("/v1/profiles", new { type = "guest", username = "Two" });
+        var a = await Post("/v1/sessions", new { profileId = first.GetProperty("id").GetGuid(), address = "ss14://alpha.example" });
+        var b = await Post("/v1/sessions", new { profileId = second.GetProperty("id").GetGuid(), address = "ss14://alpha.example" });
+        Assert.NotEqual(a.GetProperty("processId").GetInt32(), b.GetProperty("processId").GetInt32());
+        Assert.Equal(2, _runner.Plans.Count);
+        Assert.False(_runner.Plans[0].Environment.ContainsKey("ROBUST_AUTH_TOKEN"));
+
+        var busy = await SendRaw(HttpMethod.Post, "/v1/sessions", new { profileId = first.GetProperty("id").GetGuid(), address = "ss14://alpha.example" });
+        Assert.Equal(HttpStatusCode.Conflict, busy.Status);
+        Assert.Equal("profile_busy", busy.Body.GetProperty("error").GetString());
+
+        await Post("/v1/sessions/layout", new { mode = "tile4", windowId = a.GetProperty("windowId").GetGuid() });
+        Assert.Equal("tile4", _windows.LastMode);
+        Assert.Equal(2, _windows.LastCount);
+
+        var other = await Post("/v1/sessions", new { profileId = first.GetProperty("id").GetGuid(), address = "ss14://other" });
+        Assert.NotEqual(a.GetProperty("processId").GetInt32(), other.GetProperty("processId").GetInt32());
+
+        _info.Info = new GameServerInfo { AuthMode = "Required", EngineVersion = "294.0.0" };
+        var third = await Post("/v1/profiles", new { type = "guest", username = "Three" });
+        var blocked = await SendRaw(HttpMethod.Post, "/v1/sessions", new { profileId = third.GetProperty("id").GetGuid(), address = "ss14s://locked.example" });
+        Assert.Equal(HttpStatusCode.Conflict, blocked.Status);
+        Assert.Equal("incompatible", blocked.Body.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Alt_hub_accounts_keep_a_real_auth_url()
+    {
+        var hubs = await Get("/v1/hubs");
+        var simple = hubs.EnumerateArray().Single(h => h.GetProperty("url").GetString()!.Contains("simplestation.org", StringComparison.OrdinalIgnoreCase));
+        Assert.True(simple.GetProperty("alt").GetBoolean());
+        Assert.Equal(KnownUrls.SimpleStationAuth, simple.GetProperty("authUrl").GetString());
+        var blep = hubs.EnumerateArray().Single(h => h.GetProperty("url").GetString()!.Contains("blepstation.com", StringComparison.OrdinalIgnoreCase));
+        Assert.True(blep.GetProperty("alt").GetBoolean());
+        Assert.Equal(KnownUrls.WizardsAuth, blep.GetProperty("authUrl").GetString());
+        Assert.False(hubs.EnumerateArray().Single(h => h.GetProperty("url").GetString()!.Contains("hub.spacestation14.com", StringComparison.OrdinalIgnoreCase)).GetProperty("alt").GetBoolean());
+        Assert.False(hubs.EnumerateArray().Single(h => h.GetProperty("url").GetString()!.Contains("spacestationmultiverse.com", StringComparison.OrdinalIgnoreCase)).GetProperty("alt").GetBoolean());
+
+        var created = await Post("/v1/profiles", new { type = "alt_hub", authUrl = KnownUrls.SimpleStationAuth });
+        Assert.Equal("alt_hub", created.GetProperty("type").GetString());
+        Assert.Equal(KnownUrls.SimpleStationAuth, created.GetProperty("authUrl").GetString());
+
+        var fallback = await Post("/v1/profiles", new { type = "alt_hub" });
+        Assert.Equal(KnownUrls.WizardsAuth, fallback.GetProperty("authUrl").GetString());
+
+        var bad = await SendRaw(HttpMethod.Post, "/v1/profiles", new { type = "alt_hub", authUrl = "ftp://nope/" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.Status);
+        Assert.Equal("bad_request", bad.Body.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Empty_guest_gets_a_random_nick_and_a_logged_out_wizard_does_not_launch()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-nick-" + Guid.NewGuid().ToString("N"));
+        var store = new ProfileStore(dir);
+        var guest = store.Add(ProfileTypes.Guest, "Hold");
+        guest.Username = "";
+        store.SaveProfile(guest);
+        var wizard = store.Add(ProfileTypes.Wizard, "");
+        var info = new FakeInfo
+        {
+            Info = new GameServerInfo { AuthMode = "Disabled", EngineVersion = "294.0.0" }
+        };
+        var runner = new FakeRunner();
+        var sessions = new SessionManager(store, new FakeAuth(), info, runner, new FakeWindows());
+        try
+        {
+            await sessions.StartAsync(guest.Id, "ss14://alpha.example", CancellationToken.None);
+            var saved = store.Find(guest.Id);
+            Assert.NotNull(saved);
+            Assert.False(string.IsNullOrWhiteSpace(saved!.Username));
+            Assert.NotEqual("Guest", saved.Username);
+            var args = runner.Plans[0].Arguments.ToList();
+            Assert.Equal(saved.Username, args[args.IndexOf("--username") + 1]);
+
+            var denied = await Assert.ThrowsAsync<ApiException>(() =>
+                sessions.StartAsync(wizard.Id, "ss14://alpha.example", CancellationToken.None));
+            Assert.Equal("login_required", denied.Code);
+            Assert.Single(runner.Plans);
+        }
+        finally
+        {
+            foreach (var process in runner.Processes)
+            {
+                try
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                }
+                catch (Exception)
+                {
+                    // The test process may already have exited.
+                }
+            }
+
+            sessions.Dispose();
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Hub_tags_normalize_medium_rp()
+    {
+        using var doc = JsonDocument.Parse("""
+            [{ "address": "ss14://ministation.example", "statusData": { "name": "Mini", "players": 1, "tags": ["rp:medium", "lang:ru"] } }]
+            """);
+        var tags = ServerListMerge.ReadHub(doc.RootElement)[0].Tags;
+        Assert.Contains("rp:med", tags);
+        Assert.DoesNotContain("rp:medium", tags);
+    }
+
+    [Fact]
+    public void Layout_splits_the_work_area_into_four()
+    {
+        var rects = WindowLayout.Tile(new PixelRect(0, 0, 1000, 800), 4, "tile4");
+        Assert.Equal(4, rects.Count);
+        Assert.Equal(new PixelRect(0, 0, 500, 400), rects[0]);
+        Assert.Equal(new PixelRect(500, 400, 500, 400), rects[3]);
+        var full = WindowLayout.Tile(new PixelRect(10, 20, 100, 50), 3, "fullscreen");
+        Assert.Single(full);
+    }
+
+    [Fact]
+    public void Compatibility_matches_engine_and_account()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var guest = new Profile { Type = ProfileTypes.Guest, Username = "G" };
+        var wizard = new Profile
+        {
+            Type = ProfileTypes.Wizard,
+            Username = "W",
+            Token = "t",
+            ExpireTime = now.AddDays(1),
+            UserId = Guid.NewGuid(),
+            AuthUrl = KnownUrls.WizardsAuth
+        };
+        var key = new Profile
+        {
+            Type = ProfileTypes.Multiverse,
+            Username = "K",
+            MvPublicKey = "pub",
+            MvPrivateKey = "priv"
+        };
+        Assert.False(Compatibility.Check(guest, new GameServerInfo { AuthMode = "Required" }, now).Ok);
+        Assert.True(Compatibility.Check(wizard, new GameServerInfo { AuthMode = "Required", EngineVersion = "294.0.0" }, now).Ok);
+        Assert.False(Compatibility.Check(wizard, new GameServerInfo { AuthMode = "Required", EngineType = "Multiverse", EngineVersion = "mv-1" }, now).Ok);
+        Assert.True(Compatibility.Check(key, new GameServerInfo { AuthMode = "Required", EngineType = "Multiverse" }, now).Ok);
+        Assert.False(Compatibility.Check(key, new GameServerInfo { AuthMode = "Required", EngineVersion = "294.0.0" }, now).Ok);
+    }
+
+    [Fact]
+    [Trait("Category", "Network")]
+    public async Task Published_engine_zip_matches_the_wizards_signing_key()
+    {
+        // Р–РёРІРѕР№ РґРІРёР¶РѕРє РёР· СЃРµС‚Рё: РІ РѕР±С‹С‡РЅРѕРј dotnet test СЃРєРёРїР°РµРј,
+        // РІРєР»СЋС‡Р°РµРј С‚РѕР»СЊРєРѕ СЃ РїРµСЂРµРјРµРЅРЅРѕР№ РѕРєСЂСѓР¶РµРЅРёСЏ WIZARD_NETWORK_TESTS=1.
+        if (Environment.GetEnvironmentVariable("WIZARD_NETWORK_TESTS") != "1")
+            return;
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
+        var manifest = await http.GetStringAsync(KnownUrls.WizardsEngineManifest);
+        using var doc = JsonDocument.Parse(manifest);
+        var build = ServerListMerge.FindEngine(doc.RootElement, "294.0.1");
+        Assert.NotNull(build);
+        var bytes = await http.GetByteArrayAsync(build!.Url);
+        Assert.True(EngineSignature.VerifyAny(bytes, build.Signature));
+    }
+
+    [Fact]
+    public async Task Http_auth_url_is_allowed_only_for_localhost()
+    {
+        var created = await Post("/v1/profiles", new { type = "wizard", username = "Local" });
+        var id = created.GetProperty("id").GetGuid();
+
+        // Р›РѕРєР°Р»СЊРЅС‹Р№ http СЂР°Р·СЂРµС€С‘РЅ.
+        await Post("/v1/profiles/" + id + "/login", new
+        {
+            username = "Pilot",
+            password = "secret",
+            authUrl = "http://127.0.0.1:8123/"
+        });
+        Assert.Equal("http://127.0.0.1:8123/", _auth.LastAuthUrl);
+
+        // Р’РЅРµС€РЅРёР№ http Р·Р°РїСЂРµС‰С‘РЅ: РїР°СЂРѕР»СЊ РЅРµ РґРѕР»Р¶РµРЅ СѓС…РѕРґРёС‚СЊ РѕС‚РєСЂС‹С‚С‹Рј С‚РµРєСЃС‚РѕРј.
+        var denied = await SendRaw(HttpMethod.Post, "/v1/profiles/" + id + "/login", new
+        {
+            username = "Pilot",
+            password = "secret",
+            authUrl = "http://evil.example/"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, denied.Status);
+        Assert.Equal("bad_request", denied.Body.GetProperty("error").GetString());
+
+        // Р СЃРѕС…СЂР°РЅРёС‚СЊ С‚Р°РєРѕР№ authUrl РЅРµР»СЊР·СЏ С‚РѕР¶Рµ.
+        var badAdd = await SendRaw(HttpMethod.Post, "/v1/profiles", new { type = "alt_hub", authUrl = "http://evil.example/" });
+        Assert.Equal(HttpStatusCode.BadRequest, badAdd.Status);
+        Assert.Equal("bad_request", badAdd.Body.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public void Engine_manifest_finds_win_x64()
+    {
+        using var doc = JsonDocument.Parse("""
+            {
+              "1.0.0": { "redirect": "1.0.1" },
+              "1.0.1": {
+                "insecure": false,
+                "platforms": { "win-x64": { "url": "https://example/engine.zip", "sig": "AA", "sha256": "BB" } }
+              }
+            }
+            """);
+        var build = ServerListMerge.FindEngine(doc.RootElement, "1.0.0");
+        Assert.NotNull(build);
+        Assert.Equal("https://example/engine.zip", build!.Url);
+        Assert.Equal("AA", build.Signature);
+    }
+
+    [Fact]
+    public async Task Requests_without_token_get_403_but_health_stays_open()
+    {
+        using var raw = new HttpClient { BaseAddress = new Uri(_host.BaseUrl) };
+
+        var denied = await raw.GetAsync("/v1/profiles");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        // Р§СѓР¶РѕР№ fetch: Origin С‡СѓР¶РѕР№ СЃС‚СЂР°РЅРёС†С‹ Рё РЅРµС‚ С‚РѕРєРµРЅР°, РІ С‚РѕРј С‡РёСЃР»Рµ РЅР° mv-key.
+        var foreign = await SendAsync(raw, request =>
+            request.Headers.TryAddWithoutValidation("Origin", "http://evil.example/"));
+        Assert.Equal(HttpStatusCode.Forbidden, foreign.Status);
+
+        var foreignKey = await SendAsync(raw, request =>
+        {
+            request.RequestUri = new Uri("/v1/profiles/" + Guid.NewGuid() + "/mv-key", UriKind.Relative);
+            request.Headers.TryAddWithoutValidation("Origin", "http://evil.example/");
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, foreignKey.Status);
+
+        var forged = await SendAsync(raw, request => request.Headers.Add(ApiAuth.Header, "not-the-token"));
+        Assert.Equal(HttpStatusCode.Forbidden, forged.Status);
+
+        var forgedPost = await SendAsync(raw, request =>
+        {
+            request.Method = HttpMethod.Post;
+            request.Content = JsonContent.Create(new { type = "guest" });
+            request.Headers.Add(ApiAuth.Header, "not-the-token");
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, forgedPost.Status);
+
+        // health вЂ” РµРґРёРЅСЃС‚РІРµРЅРЅС‹Р№ РјР°СЂС€СЂСѓС‚ Р±РµР· С‚РѕРєРµРЅР°.
+        var health = await raw.GetAsync("/v1/health");
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+    }
+
+    [Fact]
+    public async Task Requests_with_foreign_origin_get_403()
+    {
+        using var raw = new HttpClient { BaseAddress = new Uri(_host.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
+
+        var posted = await SendAsync(raw, request =>
+        {
+            request.Method = HttpMethod.Post;
+            request.Content = JsonContent.Create(new { type = "guest", username = "Evil" });
+            request.Headers.Add(ApiAuth.Header, _host.ApiToken);
+            request.Headers.Add("Origin", "http://evil.example/");
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, posted.Status);
+
+        var wrongPort = await SendAsync(raw, request =>
+        {
+            request.Headers.Add(ApiAuth.Header, _host.ApiToken);
+            request.Headers.Add("Origin", "http://127.0.0.1:1/");
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, wrongPort.Status);
+
+        // РЎРІРѕР№ origin (РєР°Рє Сѓ WebView2) СЂР°Р±РѕС‚Р°РµС‚.
+        var own = await SendAsync(raw, request =>
+        {
+            request.Headers.Add(ApiAuth.Header, _host.ApiToken);
+            request.Headers.Add("Origin", _host.BaseUrl.TrimEnd('/'));
+        });
+        Assert.Equal(HttpStatusCode.OK, own.Status);
+    }
+
+    [Fact]
+    public async Task Posts_without_json_content_type_get_415()
+    {
+        using var raw = new HttpClient { BaseAddress = new Uri(_host.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
+        raw.DefaultRequestHeaders.Add(ApiAuth.Header, _host.ApiToken);
+
+        // ByteArrayContent Р±РµР· СЏРІРЅРѕРіРѕ Content-Type вЂ” Р·Р°РіРѕР»РѕРІРѕРє РЅРµ СѓС…РѕРґРёС‚ РІРѕРІСЃРµ.
+        var noType = await SendAsync(raw, request =>
+        {
+            request.Method = HttpMethod.Post;
+            request.Content = new ByteArrayContent("[1,2,3]"u8.ToArray());
+        });
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, noType.Status);
+
+        var wrongType = await SendAsync(raw, request =>
+        {
+            request.Method = HttpMethod.Post;
+            request.Content = new StringContent("form=1", Encoding.UTF8, "text/plain");
+        });
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, wrongType.Status);
+    }
+
+    [Fact]
+    public async Task Oversized_body_gets_413_without_being_read()
+    {
+        var big = JsonSerializer.Serialize(new { data = new string('a', 1_100_000) });
+        var response = await _http.PostAsync("/v1/profiles", new StringContent(big, Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Parallel_posts_for_one_profile_start_one_process()
+    {
+        var created = await Post("/v1/profiles", new { type = "guest", username = "Race" });
+        var id = created.GetProperty("id").GetGuid();
+        _runner.Hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var first = SendRaw(HttpMethod.Post, "/v1/sessions", new { profileId = id, address = "ss14://alpha.example" });
+            var second = SendRaw(HttpMethod.Post, "/v1/sessions", new { profileId = id, address = "ss14://alpha.example" });
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (Volatile.Read(ref _runner.Started) < 1 && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+            Assert.Equal(1, Volatile.Read(ref _runner.Started));
+            _runner.Hold.TrySetResult(true);
+            var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, results.Count(result => result.Status == HttpStatusCode.OK));
+            var denied = results.Single(result => result.Status == HttpStatusCode.Conflict);
+            Assert.Equal("profile_busy", denied.Body.GetProperty("error").GetString());
+            Assert.Single(_runner.Processes);
+
+            var windowId = results.Single(result => result.Status == HttpStatusCode.OK).Body.GetProperty("windowId").GetGuid();
+            var deleted = await _http.DeleteAsync("/v1/sessions/" + windowId);
+            Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+            var status = await Get("/v1/profiles/" + id + "/launch-status");
+            Assert.False(status.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String);
+        }
+        finally
+        {
+            _runner.Hold?.TrySetResult(true);
+        }
+    }
+
+    [Fact]
+    public async Task Sweep_keeps_running_when_the_profile_disk_is_gone()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-sweep-" + Guid.NewGuid().ToString("N"));
+        var store = new ProfileStore(dir);
+        var guest = store.Add(ProfileTypes.Guest, "Sweep");
+        var runner = new FakeRunner();
+        var sessions = new SessionManager(store, new FakeAuth(), new FakeInfo(), runner, new FakeWindows());
+        try
+        {
+            var session = await sessions.StartAsync(guest.Id, "ss14://alpha.example", CancellationToken.None);
+            Directory.Delete(dir, recursive: true);
+            var process = runner.Processes.Single(p => p.Id == session.ProcessId);
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
+                process.WaitForExit(2000);
+            }
+            catch (Exception)
+            {
+                // Sweep may already have disposed the handle.
+            }
+            await Task.Delay(2500);
+            Assert.Empty(sessions.List());
+            _ = sessions.Progress(guest.Id);
+        }
+        finally
+        {
+            foreach (var process in runner.Processes)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                        process.Kill(entireProcessTree: true);
+                }
+                catch (Exception)
+                {
+                    // Sweep already disposed the handle.
+                }
+            }
+
+            sessions.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Find_returns_a_snapshot_until_save()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-snap-" + Guid.NewGuid().ToString("N"));
+        var store = new ProfileStore(dir);
+        try
+        {
+            var created = store.Add(ProfileTypes.Guest, "Live");
+            var found = store.Find(created.Id);
+            Assert.NotNull(found);
+            Assert.NotSame(created, found);
+            found!.Username = "Dirty";
+            Assert.Equal("Live", store.Find(created.Id)!.Username);
+            store.SaveProfile(found);
+            Assert.Equal("Dirty", store.Find(created.Id)!.Username);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Old_profile_file_opens_and_replace_keeps_a_bak()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-bak-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var created = store.Add(ProfileTypes.Guest, "Ada");
+            var edited = store.Find(created.Id)!;
+            var windowId = Guid.NewGuid();
+            edited.WindowId = windowId;
+            store.SaveProfile(edited);
+            var before = File.ReadAllBytes(Path.Combine(dir, "profiles.enc"));
+
+            var reopened = new ProfileStore(dir);
+            var loaded = reopened.Find(created.Id);
+            Assert.NotNull(loaded);
+            Assert.Equal("Ada", loaded!.Username);
+            Assert.Null(loaded.WindowId);
+            var bak = File.ReadAllBytes(Path.Combine(dir, "profiles.enc.bak"));
+            Assert.Equal(before, bak);
+            Assert.NotEqual(before, File.ReadAllBytes(Path.Combine(dir, "profiles.enc")));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Migration_is_skipped_when_bak_cannot_be_written()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-nobak-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var created = store.Add(ProfileTypes.Guest, "Ada");
+            var edited = store.Find(created.Id)!;
+            var windowId = Guid.NewGuid();
+            edited.WindowId = windowId;
+            store.SaveProfile(edited);
+            var before = File.ReadAllBytes(Path.Combine(dir, "profiles.enc"));
+            var bak = Path.Combine(dir, "profiles.enc.bak");
+            File.Delete(bak);
+            Directory.CreateDirectory(bak);
+
+            var reopened = new ProfileStore(dir);
+            var loaded = reopened.Find(created.Id);
+            Assert.Equal(windowId, loaded!.WindowId);
+            Assert.Equal("Ada", loaded.Username);
+            Assert.Equal(before, File.ReadAllBytes(Path.Combine(dir, "profiles.enc")));
+        }
+        finally
+        {
+            var bak = Path.Combine(dir, "profiles.enc.bak");
+            if (Directory.Exists(bak))
+                Directory.Delete(bak);
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Corrupt_profile_file_throws_a_clear_error_and_is_left_in_place()
+    {
+        var garbageDir = Path.Combine(Path.GetTempPath(), "wizard-bad-" + Guid.NewGuid().ToString("N"));
+        var flippedDir = Path.Combine(Path.GetTempPath(), "wizard-flip-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(garbageDir);
+            store.Add(ProfileTypes.Guest, "Ada");
+            var path = Path.Combine(garbageDir, "profiles.enc");
+            var broken = "nope"u8.ToArray();
+            File.WriteAllBytes(path, broken);
+
+            var ex = Assert.Throws<ProfileStoreException>(() => new ProfileStore(garbageDir));
+            Assert.Equal(ProfileStore.CorruptFileMessage, ex.Message);
+            Assert.Equal(broken, File.ReadAllBytes(path));
+
+            var good = new ProfileStore(flippedDir);
+            good.Add(ProfileTypes.Guest, "Bee");
+            var flippedPath = Path.Combine(flippedDir, "profiles.enc");
+            var bytes = File.ReadAllBytes(flippedPath);
+            bytes[^1] ^= 0x5A;
+            File.WriteAllBytes(flippedPath, bytes);
+            var crypto = Assert.Throws<ProfileStoreException>(() => new ProfileStore(flippedDir));
+            Assert.Equal(ProfileStore.CorruptFileMessage, crypto.Message);
+            Assert.IsAssignableFrom<CryptographicException>(crypto.InnerException);
+            Assert.Equal(bytes, File.ReadAllBytes(flippedPath));
+        }
+        finally
+        {
+            foreach (var dir in new[] { garbageDir, flippedDir })
+            {
+                try { Directory.Delete(dir, recursive: true); }
+                catch (IOException) { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Auth_timeout_is_502_and_caller_cancel_is_not()
+    {
+        using var http = new HttpClient(new TimeoutHandler()) { Timeout = TimeSpan.FromSeconds(5) };
+        var auth = new AuthClient(http);
+        var timedOut = await Assert.ThrowsAsync<ApiException>(() =>
+            auth.LoginAsync("https://auth.example/", "Pilot", "secret", null, CancellationToken.None));
+        Assert.Equal(502, timedOut.Status);
+        Assert.Equal("auth_unreachable", timedOut.Code);
+
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            auth.LoginAsync("https://auth.example/", "Pilot", "secret", null, cancel.Token));
+    }
+
+    [Fact]
+    public async Task Server_browser_accepts_parallel_cache_updates()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-browser-" + Guid.NewGuid().ToString("N"));
+        var store = new ProfileStore(dir);
+        var browser = new ServerBrowser(store, new FakeHubs(), new FakeInfo());
+        try
+        {
+            var tasks = Enumerable.Range(0, 24).Select<int, Task>(i => i % 2 == 0
+                ? browser.ServersAsync(i % 4 == 0 ? "alpha" : null, null, CancellationToken.None)
+                : browser.InspectAsync("ss14://alpha.example", null, CancellationToken.None));
+            await Task.WhenAll(tasks);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Forged_host_gets_403_on_api_and_static()
+    {
+        using var raw = new HttpClient { BaseAddress = new Uri(_host.BaseUrl) };
+
+        var evil = new HttpRequestMessage(HttpMethod.Get, _host.BaseUrl + "/v1/health");
+        evil.Headers.Host = "evil.example";
+        using var evilResponse = await raw.SendAsync(evil);
+        Assert.Equal(HttpStatusCode.Forbidden, evilResponse.StatusCode);
+
+        var wrongPort = new HttpRequestMessage(HttpMethod.Get, _host.BaseUrl + "/v1/health");
+        wrongPort.Headers.Host = "127.0.0.1:1";
+        using var portResponse = await raw.SendAsync(wrongPort);
+        Assert.Equal(HttpStatusCode.Forbidden, portResponse.StatusCode);
+
+        var page = new HttpRequestMessage(HttpMethod.Get, _host.BaseUrl + "/");
+        page.Headers.Host = "evil.example";
+        using var pageResponse = await raw.SendAsync(page);
+        Assert.Equal(HttpStatusCode.Forbidden, pageResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task Body_without_content_length_gets_413_and_is_not_applied()
+    {
+        using var raw = new HttpClient { BaseAddress = new Uri(_host.BaseUrl) };
+        raw.DefaultRequestHeaders.TryAddWithoutValidation(ApiAuth.Header, _host.ApiToken);
+        var bytes = Encoding.UTF8.GetBytes("""{"type":"guest","username":"Nope"}""");
+        var content = new StreamContent(new UnseekableStream(new MemoryStream(bytes)));
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        using var response = await raw.SendAsync(new HttpRequestMessage(HttpMethod.Post, "/v1/profiles") { Content = content });
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        var list = await Get("/v1/profiles");
+        Assert.Equal(0, list.GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Hwid_endpoint_generates_rotates_and_hides_value_from_list()
+    {
+        var created = await Post("/v1/profiles", new { type = "guest", username = "Hex" });
+        var id = created.GetProperty("id").GetGuid();
+
+        var first = await Send(HttpMethod.Post, "/v1/profiles/" + id + "/hwid", new { });
+        var hwid = first.GetProperty("hwid").GetString()!;
+        Assert.Equal(64, hwid.Length);
+        Assert.All(hwid, c => Assert.True(Uri.IsHexDigit(c)));
+        Assert.Equal("generated", first.GetProperty("hwidSource").GetString());
+        Assert.True(first.TryGetProperty("generatedAt", out _));
+
+        // РЎРїРёСЃРѕРє РЅРµ РѕС‚РґР°С‘С‚ Р·РЅР°С‡РµРЅРёРµ HWID вЂ” С‚РѕР»СЊРєРѕ С„Р°РєС‚.
+        var list = await Get("/v1/profiles");
+        var listed = list.EnumerateArray().Single(p => p.GetProperty("id").GetGuid() == id);
+        Assert.True(listed.GetProperty("hasHwid").GetBoolean());
+        Assert.False(listed.TryGetProperty("hwid", out _));
+
+        var detail = await Get("/v1/profiles/" + id);
+        Assert.Equal(hwid, detail.GetProperty("hwid").GetString());
+
+        // РџРѕРІС‚РѕСЂРЅР°СЏ РіРµРЅРµСЂР°С†РёСЏ РґР°С‘С‚ РґСЂСѓРіРѕРµ Р·РЅР°С‡РµРЅРёРµ.
+        var second = await Send(HttpMethod.Post, "/v1/profiles/" + id + "/hwid", new { });
+        Assert.NotEqual(hwid, second.GetProperty("hwid").GetString());
+    }
+
+    [Fact]
+    public async Task Patch_rejects_bad_hwid_and_accepts_manual_one()
+    {
+        var created = await Post("/v1/profiles", new { type = "guest", username = "Manual" });
+        var id = created.GetProperty("id").GetGuid();
+
+        var bad = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + id, new { hwid = "zz" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.Status);
+        Assert.Equal("bad_request", bad.Body.GetProperty("error").GetString());
+
+        var shortHex = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + id, new { hwid = "abab" });
+        Assert.Equal(HttpStatusCode.BadRequest, shortHex.Status);
+
+        var manual = await Send(HttpMethod.Patch, "/v1/profiles/" + id, new { hwid = new string('a', 64) });
+        Assert.Equal("manual", manual.GetProperty("hwidSource").GetString());
+        var detail = await Get("/v1/profiles/" + id);
+        Assert.Equal(new string('a', 64), detail.GetProperty("hwid").GetString());
+        Assert.Equal(new string('a', 64).ToLowerInvariant(), detail.GetProperty("hwid").GetString());
+    }
+
+    [Fact]
+    public async Task Patch_proxy_stores_settings_without_password()
+    {
+        var created = await Post("/v1/profiles", new { type = "guest", username = "Prox" });
+        var id = created.GetProperty("id").GetGuid();
+
+        var patched = await Send(HttpMethod.Patch, "/v1/profiles/" + id, new
+        {
+            proxy = new { type = "socks5", host = "10.0.0.1", port = 1080, username = "u", password = "sekret-proxy-pass", enabled = true }
+        });
+        var proxy = patched.GetProperty("proxy");
+        Assert.Equal("socks5", proxy.GetProperty("type").GetString());
+        Assert.Equal(1080, proxy.GetProperty("port").GetInt32());
+        Assert.Equal("u", proxy.GetProperty("username").GetString());
+        Assert.True(proxy.GetProperty("hasPassword").GetBoolean());
+        Assert.False(proxy.TryGetProperty("password", out _));
+        Assert.DoesNotContain("sekret-proxy-pass", patched.GetRawText());
+
+        var detail = await Get("/v1/profiles/" + id);
+        Assert.True(detail.GetProperty("proxy").GetProperty("enabled").GetBoolean());
+        Assert.DoesNotContain("sekret-proxy-pass", detail.GetRawText());
+
+        var badType = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + id, new { proxy = new { type = "ftp", host = "h", port = 1 } });
+        Assert.Equal(HttpStatusCode.BadRequest, badType.Status);
+        Assert.Equal("bad_request", badType.Body.GetProperty("error").GetString());
+
+        var badPort = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + id, new { proxy = new { type = "http", host = "h", port = 70000 } });
+        Assert.Equal(HttpStatusCode.BadRequest, badPort.Status);
+
+        var badHost = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + id, new { proxy = new { type = "http", host = "  ", port = 8080 } });
+        Assert.Equal(HttpStatusCode.BadRequest, badHost.Status);
+    }
+
+    [Fact]
+    public async Task Delete_proxy_clears_proxy_and_check()
+    {
+        var created = await Post("/v1/profiles", new { type = "guest", username = "Gone" });
+        var id = created.GetProperty("id").GetGuid();
+        await Send(HttpMethod.Patch, "/v1/profiles/" + id, new
+        {
+            proxy = new { type = "http", host = "proxy.example", port = 8080, enabled = false }
+        });
+        _host.Store.SetProxyCheck(id, new ProxyStatus { Alive = true, LatencyMs = 10, EgressIp = "5.5.5.5", CheckedAt = DateTimeOffset.UtcNow });
+
+        var deleted = await SendRaw(HttpMethod.Delete, "/v1/profiles/" + id + "/proxy", null);
+        Assert.Equal(HttpStatusCode.NoContent, deleted.Status);
+
+        var detail = await Get("/v1/profiles/" + id);
+        Assert.True(detail.TryGetProperty("proxy", out var proxy) && proxy.ValueKind == JsonValueKind.Null);
+        Assert.True(detail.TryGetProperty("proxyCheck", out var check) && check.ValueKind == JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task Proxy_test_without_proxy_is_a_conflict()
+    {
+        var created = await Post("/v1/profiles", new { type = "guest", username = "Nox" });
+        var id = created.GetProperty("id").GetGuid();
+        var response = await SendRaw(HttpMethod.Post, "/v1/profiles/" + id + "/proxy/test", new { });
+        Assert.Equal(HttpStatusCode.Conflict, response.Status);
+        Assert.Equal("no_proxy", response.Body.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Geoip_rejects_values_that_are_not_an_ip()
+    {
+        var notIp = await SendRaw(HttpMethod.Get, "/v1/geoip?ip=not-an-ip", null);
+        Assert.Equal(HttpStatusCode.BadRequest, notIp.Status);
+        Assert.Equal("bad_request", notIp.Body.GetProperty("error").GetString());
+
+        var empty = await SendRaw(HttpMethod.Get, "/v1/geoip", null);
+        Assert.Equal(HttpStatusCode.BadRequest, empty.Status);
+    }
+
+    [Fact]
+    public void Hwid_generate_is_64_hex_and_two_calls_differ()
+    {
+        var a = Hwid.Generate();
+        var b = Hwid.Generate();
+        Assert.Equal(64, a.Length);
+        Assert.All(a, c => Assert.True(Uri.IsHexDigit(c)));
+        Assert.NotEqual(a, b);
+        Assert.True(Hwid.Validate(a));
+        Assert.False(Hwid.Validate(new string('0', 63)));
+        Assert.False(Hwid.Validate("zzzz"));
+        Assert.False(Hwid.Validate(null));
+        Assert.Equal(a, Hwid.ToHex(Hwid.ToBytes(a)));
+    }
+
+    [Fact]
+    public void Hwid_generate_unique_retries_and_gives_up_on_taken_values()
+    {
+        var rejected = new HashSet<string>();
+        var attempts = 0;
+        var value = Hwid.GenerateUnique(candidate =>
+        {
+            attempts++;
+            if (attempts > 3)
+                return false;
+            rejected.Add(candidate);
+            return true;
+        });
+
+        Assert.Equal(4, attempts);
+        Assert.True(Hwid.Validate(value));
+        Assert.DoesNotContain(value, rejected);
+    }
+
+    [Fact]
+    public void Hwid_generate_unique_gives_up_after_max_attempts()
+    {
+        var ex = Assert.Throws<ApiException>(() => Hwid.GenerateUnique(_ => true));
+        Assert.Equal(500, ex.Status);
+        Assert.Equal("hwid_failed", ex.Code);
+        Assert.Contains("HWID", ex.Message);
+    }
+
+    [Fact]
+    public void Hwid_generate_unique_accepts_the_first_candidate()
+    {
+        var calls = 0;
+        var value = Hwid.GenerateUnique(_ =>
+        {
+            calls++;
+            return false;
+        });
+
+        Assert.Equal(1, calls);
+        Assert.True(Hwid.Validate(value));
+    }
+
+    [Fact]
+    public void New_profile_gets_a_unique_hwid_every_time()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-hwidnew-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var made = Enumerable.Range(0, 5)
+                .Select(i => store.Add(ProfileTypes.Guest, "P" + i))
+                .ToList();
+
+            Assert.All(made, profile =>
+            {
+                Assert.True(Hwid.Validate(profile.Hwid));
+                Assert.Equal("generated", profile.HwidSource);
+                Assert.NotNull(profile.HwidGeneratedAt);
+            });
+            Assert.Equal(5, made.Select(p => p.Hwid).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Manual_hwid_duplicate_is_rejected_with_409()
+    {
+        var first = await Post("/v1/profiles", new { type = "guest", username = "Alpha" });
+        var second = await Post("/v1/profiles", new { type = "guest", username = "Beta" });
+        var firstId = first.GetProperty("id").GetGuid();
+        var secondId = second.GetProperty("id").GetGuid();
+        var taken = (await Get("/v1/profiles/" + firstId)).GetProperty("hwid").GetString()!;
+
+        var denied = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + secondId, new { hwid = taken });
+        Assert.Equal(HttpStatusCode.Conflict, denied.Status);
+        Assert.Equal("duplicate_hwid", denied.Body.GetProperty("error").GetString());
+        Assert.Contains("Alpha", denied.Body.GetProperty("message").GetString());
+
+        var both = await Get("/v1/profiles/" + secondId);
+        Assert.NotEqual(taken, both.GetProperty("hwid").GetString());
+    }
+
+    [Fact]
+    public async Task Manual_hwid_is_accepted_when_it_is_free()
+    {
+        var created = await Post("/v1/profiles", new { type = "guest", username = "Free" });
+        var id = created.GetProperty("id").GetGuid();
+        var fresh = new string('b', 64);
+
+        var ok = await Send(HttpMethod.Patch, "/v1/profiles/" + id, new { hwid = fresh.ToUpperInvariant() });
+        Assert.Equal("manual", ok.GetProperty("hwidSource").GetString());
+        var detail = await Get("/v1/profiles/" + id);
+        Assert.Equal(fresh, detail.GetProperty("hwid").GetString());
+    }
+
+    [Fact]
+    public void Save_profile_rejects_a_duplicate_hwid()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-hwidsave-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var first = store.Add(ProfileTypes.Guest, "Alpha");
+            var second = store.Add(ProfileTypes.Guest, "Beta");
+            var snapshot = store.Find(second.Id)!;
+            snapshot.Hwid = first.Hwid;
+
+            var ex = Assert.Throws<ApiException>(() => store.SaveProfile(snapshot));
+            Assert.Equal(409, ex.Status);
+            Assert.Equal("duplicate_hwid", ex.Code);
+            Assert.NotEqual(first.Hwid, store.Find(second.Id)!.Hwid);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Set_generated_hwid_rejects_a_duplicate()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-hwidgen-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var first = store.Add(ProfileTypes.Guest, "Alpha");
+            var second = store.Add(ProfileTypes.Guest, "Beta");
+            var before = second.Hwid;
+
+            var ex = Assert.Throws<ApiException>(() => store.SetGeneratedHwid(second.Id, first.Hwid!));
+            Assert.Equal(409, ex.Status);
+            Assert.Equal(before, store.Find(second.Id)!.Hwid);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Legacy_profiles_without_hwid_are_backfilled_once_with_a_bak()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-backfill-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var created = store.Add(ProfileTypes.Guest, "Old");
+            var snapshot = store.Find(created.Id)!;
+            snapshot.Hwid = null;
+            snapshot.HwidSource = null;
+            snapshot.HwidGeneratedAt = null;
+            store.SaveProfile(snapshot);
+            var before = File.ReadAllBytes(Path.Combine(dir, "profiles.enc"));
+
+            var reopened = new ProfileStore(dir);
+            var repaired = reopened.Find(created.Id)!;
+            Assert.True(Hwid.Validate(repaired.Hwid));
+            Assert.Equal("generated", repaired.HwidSource);
+            var bak = File.ReadAllBytes(Path.Combine(dir, "profiles.enc.bak"));
+            Assert.Equal(before, bak);
+            Assert.NotEqual(before, File.ReadAllBytes(Path.Combine(dir, "profiles.enc")));
+
+            var again = new ProfileStore(dir);
+            Assert.Equal(repaired.Hwid, again.Find(created.Id)!.Hwid);
+            Assert.Equal(bak, File.ReadAllBytes(Path.Combine(dir, "profiles.enc.bak")));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Backfill_repairs_duplicate_hwids()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-backfilldup-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var first = store.Add(ProfileTypes.Guest, "One");
+            var second = store.Add(ProfileTypes.Guest, "Two");
+            var model = (StoreModel)typeof(ProfileStore)
+                .GetField("_model", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(store)!;
+            model.Profiles.Single(p => p.Id == second.Id).Hwid = first.Hwid;
+            typeof(ProfileStore)
+                .GetMethod("Save", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(store, [false]);
+
+            var reopened = new ProfileStore(dir);
+            var one = reopened.Find(first.Id)!.Hwid;
+            var two = reopened.Find(second.Id)!.Hwid;
+            Assert.True(Hwid.Validate(one));
+            Assert.True(Hwid.Validate(two));
+            Assert.NotEqual(one, two, StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Backfill_is_skipped_when_bak_cannot_be_written()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-backfillnobak-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var created = store.Add(ProfileTypes.Guest, "NoBak");
+            var snapshot = store.Find(created.Id)!;
+            snapshot.Hwid = null;
+            store.SaveProfile(snapshot);
+            var before = File.ReadAllBytes(Path.Combine(dir, "profiles.enc"));
+            var bak = Path.Combine(dir, "profiles.enc.bak");
+            File.Delete(bak);
+            Directory.CreateDirectory(bak);
+
+            var reopened = new ProfileStore(dir);
+            var loaded = reopened.Find(created.Id)!;
+            Assert.True(Hwid.Validate(loaded.Hwid));
+            Assert.Equal(before, File.ReadAllBytes(Path.Combine(dir, "profiles.enc")));
+        }
+        finally
+        {
+            var bak = Path.Combine(dir, "profiles.enc.bak");
+            if (Directory.Exists(bak))
+                Directory.Delete(bak);
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Backfill_replaces_an_invalid_hwid()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-backfillbad-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProfileStore(dir);
+            var created = store.Add(ProfileTypes.Guest, "Bad");
+            var model = (StoreModel)typeof(ProfileStore)
+                .GetField("_model", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(store)!;
+            model.Profiles.Single(p => p.Id == created.Id).Hwid = "zz";
+            typeof(ProfileStore)
+                .GetMethod("Save", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(store, [false]);
+
+            var reopened = new ProfileStore(dir);
+            Assert.True(Hwid.Validate(reopened.Find(created.Id)!.Hwid));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Patch_hooks_all_four_sites_across_assemblies()
+    {
+        WithHwidEnv(Hwid.Generate(), () =>
+        {
+            try
+            {
+                var (client, shared, resolve) = HwidHarness();
+                var result = HwidPatch.Apply(client, resolve, _ => { });
+                Assert.True(result.Complete);
+                Assert.Equal(4, result.Hooked);
+                Assert.Equal(
+                    new[] { "Robust.Client.HWId.BasicHWId.GetLegacy", "Robust.Client.HWId.BasicHWId.GetModern", "Robust.Shared.Network.DummyHWId.GetLegacy", "Robust.Shared.Network.DummyHWId.GetModern" },
+                    result.Sites.Select(s => s.TypeName + "." + s.Method));
+            }
+            finally { HwidPatch.UnhookAll(); }
+        });
+    }
+
+    [Fact]
+    public void Patch_reports_incomplete_when_dummy_type_is_missing()
+    {
+        WithHwidEnv(Hwid.Generate(), () =>
+        {
+            try
+            {
+                var log = new List<string>();
+                var client = HwidAssembly("Robust.Client.HWId.BasicHWId", 32);
+                var clientTypes = client.GetTypes().ToDictionary(t => t.FullName!, t => t);
+                var result = HwidPatch.Apply(client, name => clientTypes.GetValueOrDefault(name), log.Add);
+                Assert.False(result.Complete);
+                Assert.Equal(2, result.Hooked);
+                Assert.Contains(result.Sites, s => s.TypeName == "Robust.Shared.Network.DummyHWId" && !s.Hooked);
+                Assert.Contains(log, line => line.Contains("Robust.Shared.Network.DummyHWId"));
+            }
+            finally { HwidPatch.UnhookAll(); }
+        });
+    }
+
+    [Fact]
+    public void Patch_reports_incomplete_without_a_hwid()
+    {
+        WithHwidEnv(null, () =>
+        {
+            var log = new List<string>();
+            var (client, _, resolve) = HwidHarness();
+            var result = HwidPatch.Apply(client, resolve, log.Add);
+            Assert.False(result.Complete);
+            Assert.Equal(0, result.Hooked);
+            Assert.Equal(4, result.Sites.Count);
+            Assert.Contains(log, line => line.Contains("WIZARD_HWID"));
+        });
+    }
+
+    [Fact]
+    public void Patch_reports_incomplete_for_a_bad_hwid()
+    {
+        WithHwidEnv("zz", () =>
+        {
+            var (client, _, resolve) = HwidHarness();
+            var result = HwidPatch.Apply(client, resolve, _ => { });
+            Assert.False(result.Complete);
+            Assert.Equal(0, result.Hooked);
+        });
+    }
+
+    [Fact]
+    public void Patch_logs_original_and_applied_for_each_call()
+    {
+        var applied = Hwid.Generate();
+        WithHwidEnv(applied, () =>
+        {
+            try
+            {
+                var log = new List<string>();
+                var (client, _, resolve) = HwidHarness();
+                Assert.True(HwidPatch.Apply(client, resolve, log.Add).Complete);
+
+                InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetLegacy");
+                var afterFirst = log.Count(line => line.Contains(Hwid.ToHex(Enumerable.Repeat((byte)0xAA, 32).ToArray())) && line.Contains(applied));
+                InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetLegacy");
+                var afterSecond = log.Count(line => line.Contains(Hwid.ToHex(Enumerable.Repeat((byte)0xAA, 32).ToArray())) && line.Contains(applied));
+
+                Assert.True(afterFirst >= 1);
+                Assert.True(afterSecond > afterFirst);
+            }
+            finally { HwidPatch.UnhookAll(); }
+        });
+    }
+
+    [Fact]
+    public void Patch_logs_the_real_value_before_hooking()
+    {
+        WithHwidEnv(Hwid.Generate(), () =>
+        {
+            try
+            {
+                var log = new List<string>();
+                var (client, _, resolve) = HwidHarness();
+                HwidPatch.Apply(client, resolve, log.Add);
+                var real = Hwid.ToHex(Enumerable.Repeat((byte)0xAA, 32).ToArray());
+                Assert.Equal(4, log.Count(line => line.Contains("РґРѕ РїР°С‚С‡Р°") && line.Contains(real)));
+            }
+            finally { HwidPatch.UnhookAll(); }
+        });
+    }
+
+    [Fact]
+    public void Patch_modern_hook_prefixes_a_zero_byte()
+    {
+        var applied = Hwid.Generate();
+        WithHwidEnv(applied, () =>
+        {
+            try
+            {
+                var (client, _, resolve) = HwidHarness();
+                Assert.True(HwidPatch.Apply(client, resolve, _ => { }).Complete);
+
+                var legacy = InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetLegacy");
+                Assert.Equal(32, legacy.Length);
+                Assert.Equal(applied, Hwid.ToHex(legacy));
+
+                var modern = InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetModern");
+                Assert.Equal(33, modern.Length);
+                Assert.Equal(0, modern[0]);
+                Assert.Equal(applied, Hwid.ToHex(modern[1..]));
+            }
+            finally { HwidPatch.UnhookAll(); }
+        });
+    }
+
+    [Fact]
+    public void Patch_log_has_no_auth_token()
+    {
+        WithHwidEnv(Hwid.Generate(), () =>
+        {
+            var previous = Environment.GetEnvironmentVariable("ROBUST_AUTH_TOKEN");
+            Environment.SetEnvironmentVariable("ROBUST_AUTH_TOKEN", "secret-token-value");
+            try
+            {
+                var log = new List<string>();
+                var (client, _, resolve) = HwidHarness();
+                HwidPatch.Apply(client, resolve, log.Add);
+                InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetLegacy");
+                Assert.DoesNotContain(log, line => line.Contains("secret-token-value"));
+            }
+            finally
+            {
+                HwidPatch.UnhookAll();
+                Environment.SetEnvironmentVariable("ROBUST_AUTH_TOKEN", previous);
+            }
+        });
+    }
+
+    [Fact]
+    public void Patch_unhook_all_lets_apply_run_again()
+    {
+        var applied = Hwid.Generate();
+        WithHwidEnv(applied, () =>
+        {
+            try
+            {
+                var (client, _, resolve) = HwidHarness();
+                Assert.True(HwidPatch.Apply(client, resolve, _ => { }).Complete);
+                Assert.Equal(applied, Hwid.ToHex(InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetLegacy")));
+
+                HwidPatch.UnhookAll();
+                var real = Hwid.ToHex(Enumerable.Repeat((byte)0xAA, 32).ToArray());
+                Assert.Equal(real, Hwid.ToHex(InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetLegacy")));
+
+                Assert.True(HwidPatch.Apply(client, resolve, _ => { }).Complete);
+                Assert.Equal(applied, Hwid.ToHex(InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetLegacy")));
+            }
+            finally { HwidPatch.UnhookAll(); }
+        });
+    }
+
+    [Fact]
+    public void Patch_unhook_all_is_idempotent()
+    {
+        HwidPatch.UnhookAll();
+        HwidPatch.UnhookAll();
+    }
+
+    [Fact]
+    public void Patch_apply_twice_without_unhook_does_not_double_prefix_modern()
+    {
+        var applied = Hwid.Generate();
+        WithHwidEnv(applied, () =>
+        {
+            try
+            {
+                var (client, _, resolve) = HwidHarness();
+                HwidPatch.Apply(client, resolve, _ => { });
+                HwidPatch.Apply(client, resolve, _ => { });
+
+                var modern = InvokeHwid(client, "Robust.Client.HWId.BasicHWId", "GetModern");
+                Assert.Equal(33, modern.Length);
+                Assert.Equal(0, modern[0]);
+                Assert.Equal(applied, Hwid.ToHex(modern[1..]));
+            }
+            finally { HwidPatch.UnhookAll(); }
+        });
+    }
+
+    private static byte[] InvokeHwid(Assembly assembly, string typeName, string method)
+    {
+        var type = assembly.GetType(typeName)!;
+        var instance = Activator.CreateInstance(type, nonPublic: true)!;
+        return (byte[])type.GetMethod(method)!.Invoke(instance, null)!;
+    }
+
+    private static void WithHwidEnv(string? value, Action body)
+    {
+        var previous = Environment.GetEnvironmentVariable("WIZARD_HWID");
+        Environment.SetEnvironmentVariable("WIZARD_HWID", value);
+        try { body(); }
+        finally { Environment.SetEnvironmentVariable("WIZARD_HWID", previous); }
+    }
+
+    private static (Assembly Client, Assembly Shared, Func<string, Type?> Resolve) HwidHarness()
+    {
+        var client = HwidAssembly("Robust.Client.HWId.BasicHWId", 32);
+        var shared = HwidAssembly("Robust.Shared.Network.DummyHWId", 32);
+        var map = client.GetTypes().Concat(shared.GetTypes()).ToDictionary(t => t.FullName!, t => t);
+        return (client, shared, name => map.GetValueOrDefault(name));
+    }
+
+    private static Assembly HwidAssembly(string typeName, int length)
+    {
+        var assembly = AssemblyBuilder.DefineDynamicAssembly(
+            new AssemblyName("HwidHarness_" + Guid.NewGuid().ToString("N")), AssemblyBuilderAccess.Run);
+        var module = assembly.DefineDynamicModule("main");
+        var type = module.DefineType(typeName, TypeAttributes.Public | TypeAttributes.Class);
+        foreach (var methodName in new[] { "GetLegacy", "GetModern" })
+        {
+            var method = type.DefineMethod(methodName, MethodAttributes.Public, typeof(byte[]), Type.EmptyTypes);
+            var il = method.GetILGenerator();
+            il.Emit(OpCodes.Ldc_I4, length);
+            il.Emit(OpCodes.Newarr, typeof(byte));
+            for (var i = 0; i < length; i++)
+            {
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldc_I4, i);
+                il.Emit(OpCodes.Ldc_I4, 0xAA);
+                il.Emit(OpCodes.Stelem_I1);
+            }
+
+            il.Emit(OpCodes.Ret);
+        }
+
+        return type.CreateType()!.Assembly;
+    }
+
+    [Fact]
+    public void Wireguard_config_requires_interface_address_peer_and_key()
+    {
+        var valid = """
+            [Interface]
+            PrivateKey = aGVsbG8=
+            Address = 10.7.0.2/32
+
+            [Peer]
+            PublicKey = d29ybGQ=
+            Endpoint = 203.0.113.5:51820
+            AllowedIPs = 0.0.0.0/0
+            """;
+
+        Assert.True(WireguardConfig.TryParse(valid, out var parsed, out _));
+        Assert.Equal("10.7.0.2", parsed!.Address.ToString());
+
+        Assert.False(WireguardConfig.TryParse("РјСѓСЃРѕСЂ", out _, out var garbage));
+        Assert.NotNull(garbage);
+        Assert.False(WireguardConfig.TryParse(valid.Replace("Address = 10.7.0.2/32", ""), out _, out var noAddress));
+        Assert.Contains("Address", noAddress!);
+        Assert.False(WireguardConfig.TryParse(valid.Replace("PrivateKey = aGVsbG8=", ""), out _, out var noKey));
+        Assert.Contains("PrivateKey", noKey!);
+        Assert.False(WireguardConfig.TryParse(valid.Replace("Endpoint = 203.0.113.5:51820", ""), out _, out var noEndpoint));
+    }
+
+    [Fact]
+    public async Task Vpn_patch_stores_config_and_delete_clears_it()
+    {
+        var created = await Post("/v1/profiles", new { type = "guest", username = "Wg" });
+        var id = created.GetProperty("id").GetGuid();
+
+        var noConfig = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + id, new { vpn = new { enabled = true } });
+        Assert.Equal(HttpStatusCode.BadRequest, noConfig.Status);
+
+        var bad = await SendRaw(HttpMethod.Patch, "/v1/profiles/" + id, new { vpn = new { config = "nope" } });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.Status);
+
+        var config = """
+            [Interface]
+            PrivateKey = aGVsbG8=
+            Address = 10.7.0.2/32
+
+            [Peer]
+            PublicKey = d29ybGQ=
+            Endpoint = 203.0.113.5:51820
+            AllowedIPs = 0.0.0.0/0
+            """;
+        var ok = await Send(HttpMethod.Patch, "/v1/profiles/" + id, new { vpn = new { enabled = true, config } });
+        Assert.True(ok.GetProperty("vpnEnabled").GetBoolean());
+
+        var list = await Get("/v1/profiles");
+        var listed = list.EnumerateArray().Single(p => p.GetProperty("id").GetGuid() == id);
+        Assert.True(listed.GetProperty("hasVpn").GetBoolean());
+        Assert.False(listed.TryGetProperty("vpnConfig", out _));
+
+        var detail = await Get("/v1/profiles/" + id);
+        Assert.Contains("10.7.0.2/32", detail.GetProperty("vpnConfig").GetString());
+
+        var cleared = await Send(HttpMethod.Delete, "/v1/profiles/" + id + "/vpn", new { });
+        Assert.False(cleared.GetProperty("vpnEnabled").GetBoolean());
+        Assert.False(cleared.GetProperty("hasVpn").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Tunnel_relay_moves_udp_both_ways()
+    {
+        using var echo = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var echoPort = ((IPEndPoint)echo.Client.LocalEndPoint!).Port;
+        var echoTask = Task.Run(async () =>
+        {
+            var packet = await echo.ReceiveAsync();
+            await echo.SendAsync(packet.Buffer, packet.RemoteEndPoint);
+        });
+
+        await using var relay = TunnelRelay.Start(IPAddress.Loopback, "127.0.0.1", echoPort);
+        using var client = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var target = new IPEndPoint(IPAddress.Loopback, relay.LocalPort);
+        await client.SendAsync("ping"u8.ToArray(), target);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var answer = await client.ReceiveAsync(timeout.Token);
+        Assert.Equal("ping", Encoding.UTF8.GetString(answer.Buffer));
+        await echoTask;
+    }
+
+    [Fact]
+    public void Proxy_tester_passes_credentials_out_of_band()
+    {
+        var proxy = new ProxySettings
+        {
+            Type = "socks5",
+            Host = "203.0.113.9",
+            Port = 1080,
+            Username = "user",
+            Password = "secret"
+        };
+
+        var web = ProxyTester.BuildProxy(proxy);
+        Assert.Equal("socks5", web.Address!.Scheme);
+        Assert.DoesNotContain("@", web.Address.Authority);
+        Assert.Equal(1080, web.Address.Port);
+
+        var credential = Assert.IsType<NetworkCredential>(web.Credentials);
+        Assert.Equal("user", credential.UserName);
+        Assert.Equal("secret", credential.Password);
+    }
+
+    [Fact]
+    public void Proxy_tester_parses_ipwho_json_offline()
+    {
+        var ok = ProxyTester.ParseIpWho("""
+            {"ip":"1.2.3.4","success":true,"country":"Netherlands","country_code":"NL","flag":{"img":"a.png","emoji":"рџ‡ірџ‡±"}}
+            """);
+        Assert.True(ok.Alive);
+        Assert.Equal("1.2.3.4", ok.EgressIp);
+        Assert.Equal("NL", ok.CountryCode);
+        Assert.Equal("Netherlands", ok.Country);
+        Assert.Equal("рџ‡ірџ‡±", ok.Flag);
+
+        var failure = ProxyTester.ParseIpWho("""
+            {"success":false,"message":"Invalid ip"}
+            """);
+        Assert.False(failure.Alive);
+        Assert.Contains("Invalid ip", failure.Error);
+
+        var broken = ProxyTester.ParseIpWho("not json at all");
+        Assert.False(broken.Alive);
+        Assert.NotNull(broken.Error);
+    }
+
+    [Fact]
+    public async Task Launch_without_hwid_fails_closed()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-nohwid-" + Guid.NewGuid().ToString("N"));
+        var store = new ProfileStore(dir);
+        var guest = store.Add(ProfileTypes.Guest, "Leak");
+        var snapshot = store.Find(guest.Id)!;
+        snapshot.Hwid = null;
+        store.SaveProfile(snapshot);
+        var info = new FakeInfo { Info = new GameServerInfo { AuthMode = "Disabled", EngineVersion = "294.0.0" } };
+        var runner = new FakeRunner();
+        var sessions = new SessionManager(store, new FakeAuth(), info, runner, new FakeWindows());
+        try
+        {
+            var ex = await Assert.ThrowsAsync<ApiException>(() =>
+                sessions.StartAsync(guest.Id, "ss14://alpha.example", CancellationToken.None));
+            Assert.Equal(409, ex.Status);
+            Assert.Equal("hwid_missing", ex.Code);
+            Assert.Empty(runner.Plans);
+            Assert.Contains("HWID", sessions.Progress(guest.Id).Error);
+        }
+        finally
+        {
+            sessions.Dispose();
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Launch_with_invalid_hwid_fails_closed()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wizard-badhwid-" + Guid.NewGuid().ToString("N"));
+        var store = new ProfileStore(dir);
+        var guest = store.Add(ProfileTypes.Guest, "Broken");
+        var model = (StoreModel)typeof(ProfileStore)
+            .GetField("_model", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(store)!;
+        model.Profiles.Single(p => p.Id == guest.Id).Hwid = "zz";
+        var info = new FakeInfo { Info = new GameServerInfo { AuthMode = "Disabled", EngineVersion = "294.0.0" } };
+        var runner = new FakeRunner();
+        var sessions = new SessionManager(store, new FakeAuth(), info, runner, new FakeWindows());
+        try
+        {
+            var ex = await Assert.ThrowsAsync<ApiException>(() =>
+                sessions.StartAsync(guest.Id, "ss14://alpha.example", CancellationToken.None));
+            Assert.Equal(409, ex.Status);
+            Assert.Equal("hwid_invalid", ex.Code);
+            Assert.Empty(runner.Plans);
+        }
+        finally
+        {
+            sessions.Dispose();
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Launch_plan_always_sets_hwid_and_allow_hwid_env()
+    {
+        var hwid = Hwid.Generate();
+        var profile = new Profile
+        {
+            Id = Guid.NewGuid(),
+            Type = ProfileTypes.Guest,
+            Username = "Spoof",
+            Hwid = hwid
+        };
+        var info = new GameServerInfo { AuthMode = "Optional" };
+        var plan = LaunchPlan.Build(profile, info, "ss14://alpha.example", DateTimeOffset.UtcNow);
+        Assert.Equal(hwid, plan.Environment["WIZARD_HWID"]);
+        Assert.Equal("1", plan.Environment["ROBUST_AUTH_ALLOW_HWID"]);
+    }
+
+    [Fact]
+    public void Launch_plan_sets_allow_hwid_even_with_auth_disabled()
+    {
+        var hwid = Hwid.Generate();
+        var profile = new Profile
+        {
+            Id = Guid.NewGuid(),
+            Type = ProfileTypes.Guest,
+            Username = "Spoof",
+            Hwid = hwid
+        };
+        var plan = LaunchPlan.Build(profile, new GameServerInfo { AuthMode = "Disabled" }, "ss14://alpha.example", DateTimeOffset.UtcNow);
+        Assert.Equal(hwid, plan.Environment["WIZARD_HWID"]);
+        Assert.Equal("1", plan.Environment["ROBUST_AUTH_ALLOW_HWID"]);
+        Assert.False(plan.Environment.ContainsKey("ROBUST_AUTH_TOKEN"));
+    }
+
+    [Fact]
+    public async Task Patch_failure_exit_code_is_detected()
+    {
+        using var process = Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 5")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true
+        })!;
+
+        var ex = await Assert.ThrowsAsync<ApiException>(() =>
+            RealSessionRunner.EnsurePatchAppliedAsync(process, TimeSpan.FromSeconds(5), CancellationToken.None));
+        Assert.Equal(500, ex.Status);
+        Assert.Equal("hwid_patch_failed", ex.Code);
+        Assert.Contains("patcher.log", ex.Message);
+    }
+
+    [Fact]
+    public async Task Running_child_passes_the_patch_gate()
+    {
+        using var process = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 30 > nul")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true
+        })!;
+        try
+        {
+            await RealSessionRunner.EnsurePatchAppliedAsync(process, TimeSpan.FromMilliseconds(400), CancellationToken.None);
+            Assert.False(process.HasExited);
+        }
+        finally
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
+    public void Patch_failure_exit_code_is_five()
+    {
+        Assert.Equal(5, LoaderHost.PatchFailureExitCode);
+        Assert.NotEqual(3, LoaderHost.PatchFailureExitCode);
+    }
+
+    [Fact]
+    public void Launch_plan_sets_proxy_env_and_hides_it_when_disabled()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var profile = new Profile
+        {
+            Id = Guid.NewGuid(),
+            Type = ProfileTypes.Guest,
+            Username = "Via",
+            Hwid = Hwid.Generate(),
+            Proxy = new ProxySettings { Type = "socks5", Host = "10.0.0.1", Port = 1080, Username = "user", Password = "pass", Enabled = true }
+        };
+        var info = new GameServerInfo { AuthMode = "Disabled" };
+        var plan = LaunchPlan.Build(profile, info, "ss14://alpha.example", now);
+        Assert.Equal("socks5://user:pass@10.0.0.1:1080", plan.Environment["HTTP_PROXY"]);
+        Assert.Equal("socks5://user:pass@10.0.0.1:1080", plan.Environment["HTTPS_PROXY"]);
+        Assert.Equal("socks5://user:pass@10.0.0.1:1080", plan.Environment["ALL_PROXY"]);
+        Assert.Equal("127.0.0.1,localhost", plan.Environment["NO_PROXY"]);
+
+        profile.Proxy.Enabled = false;
+        var plain = LaunchPlan.Build(profile, info, "ss14://alpha.example", now);
+        Assert.False(plain.Environment.ContainsKey("HTTP_PROXY"));
+        Assert.False(plain.Environment.ContainsKey("NO_PROXY"));
+    }
+
+    [Fact]
+    public void Udp_framing_builds_and_parses_ipv4()
+    {
+        var packet = UdpRelay.BuildPacket(IPAddress.Parse("203.0.113.5"), 27015, new byte[] { 0xAB, 0xCD });
+        // 4 Р±Р°Р№С‚Р° Р·Р°РіРѕР»РѕРІРєР° + 4 Р°РґСЂРµСЃ + 2 РїРѕСЂС‚ + 2 payload
+        Assert.Equal(12, packet.Length);
+        Assert.Equal(new byte[] { 0, 0, 0, 1 }, packet[..4]);
+        Assert.Equal(new byte[] { 203, 0, 113, 5 }, packet[4..8]);
+        Assert.Equal(27015, (packet[8] << 8) | packet[9]);
+        Assert.Equal(new byte[] { 0xAB, 0xCD }, packet[10..]);
+
+        var ok = UdpRelay.TryParsePacket(packet, out var source, out var port, out var payload);
+        Assert.True(ok);
+        Assert.Equal(IPAddress.Parse("203.0.113.5"), source);
+        Assert.Equal(27015, port);
+        Assert.Equal(new byte[] { 0xAB, 0xCD }, payload.ToArray());
+    }
+
+    [Fact]
+    public void Udp_framing_builds_and_parses_ipv6()
+    {
+        var packet = UdpRelay.BuildPacket(IPAddress.IPv6Loopback, 4242, new byte[] { 9 });
+        Assert.Equal(23, packet.Length);
+        Assert.Equal(new byte[] { 0, 0, 0, 4 }, packet[..4]);
+
+        var ok = UdpRelay.TryParsePacket(packet, out var source, out var port, out var payload);
+        Assert.True(ok);
+        Assert.Equal(IPAddress.IPv6Loopback, source);
+        Assert.Equal(4242, port);
+        Assert.Equal(new byte[] { 9 }, payload.ToArray());
+    }
+
+    [Fact]
+    public void Udp_framing_rejects_frag_and_trimmed_header()
+    {
+        var packet = UdpRelay.BuildPacket(IPAddress.Parse("10.0.0.1"), 5555, new byte[] { 7 });
+
+        packet[2] = 1; // FRAG != 0 вЂ” С„СЂР°РіРјРµРЅС‚Р°С†РёСЋ РЅРµ РїРѕРґРґРµСЂР¶РёРІР°РµРј
+        Assert.False(UdpRelay.TryParsePacket(packet, out _, out _, out _));
+
+        packet[1] = 1; // СЃР»РѕРјР°РЅ RSV
+        Assert.False(UdpRelay.TryParsePacket(packet, out _, out _, out _));
+
+        packet[1] = 0;
+        packet[2] = 0;
+        Assert.False(UdpRelay.TryParsePacket(packet[..3], out _, out _, out _));      // РєРѕСЂРѕС‡Рµ Р·Р°РіРѕР»РѕРІРєР°
+        Assert.False(UdpRelay.TryParsePacket(packet[..9], out _, out _, out _));     // Р°РґСЂРµСЃ/РїРѕСЂС‚ РѕР±СЂРµР·Р°РЅС‹
+        Assert.True(UdpRelay.TryParsePacket(packet[..10], out _, out _, out _));     // РїСѓСЃС‚РѕР№ payload вЂ” РІР°Р»РёРґРЅРѕ
+        Assert.False(UdpRelay.TryParsePacket([0, 0, 0, 9, 1, 2, 3, 4, 0, 0], out _, out _, out _)); // РЅРµРёР·РІРµСЃС‚РЅС‹Р№ ATYP
+    }
+
+    [Fact]
+    public void Udp_framing_builds_and_parses_domain()
+    {
+        var packet = UdpRelay.BuildPacket("example.com", 25001, new byte[] { 0x11, 0x22 });
+        Assert.Equal(20, packet.Length); // Р·Р°РіРѕР»РѕРІРѕРє СЃ ATYP 3 РґР»РёРЅРЅРµРµ РЅР° Р±Р°Р№С‚ РґР»РёРЅС‹
+        Assert.Equal(0x03, packet[3]); // ATYP domain
+        Assert.Equal(11, packet[4]);
+        Assert.Equal("example.com", Encoding.ASCII.GetString(packet[5..16]));
+        Assert.Equal(25001, (packet[16] << 8) | packet[17]);
+        Assert.Equal(new byte[] { 0x11, 0x22 }, packet[18..]);
+
+        var ok = UdpRelay.TryParsePacket(packet, out var source, out var host, out var port, out var payload);
+        Assert.True(ok);
+        Assert.Null(source);
+        Assert.Equal("example.com", host);
+        Assert.Equal(25001, port);
+        Assert.Equal(new byte[] { 0x11, 0x22 }, payload.ToArray());
+
+        // IP-only РїРµСЂРµРіСЂСѓР·РєР° РґРѕРјРµРЅ РЅРµ РІС‹СЂР°Р¶Р°РµС‚: СЌС‚Рѕ РЅРµ Р»РѕР¶РЅС‹Р№ В«Р±РёС‚С‹Р№ РїР°РєРµС‚В»
+        Assert.False(UdpRelay.TryParsePacket(packet, out _, out _, out _));
+
+        Assert.Throws<ArgumentException>(() => UdpRelay.BuildPacket(new string('a', 256), 1, new byte[] { 1 }));
+    }
+
+    [Fact]
+    public void WithConnectAddress_replaces_a_single_argument()
+    {
+        var plan = new LaunchPlan
+        {
+            ConnectAddress = "udp://alpha.example:1212",
+            Arguments = ["--username", "Via", "--connect-address", "udp://alpha.example:1212", "--ss14-address", "ss14://alpha.example"],
+            Environment = new Dictionary<string, string>(StringComparer.Ordinal)
+        };
+
+        var swapped = plan.WithConnectAddress("udp://127.0.0.1:5000");
+
+        Assert.Equal("udp://127.0.0.1:5000", swapped.ConnectAddress);
+        Assert.Equal(
+            new[] { "--username", "Via", "--connect-address", "udp://127.0.0.1:5000", "--ss14-address", "ss14://alpha.example" },
+            swapped.Arguments);
+        Assert.Equal(1, swapped.Arguments.Count(argument => argument == "udp://127.0.0.1:5000"));
+        // Р¤Р»Р°РіРѕРІ С‚СѓС‚ С‚СЂРё: --username, --connect-address, --ss14-address.
+        Assert.Equal(3, swapped.Arguments.Count(argument => argument.StartsWith("--")));
+
+        // РћСЂРёРіРёРЅР°Р»СЊРЅС‹Р№ РїР»Р°РЅ РЅРµ РёР·РјРµРЅРёР»СЃСЏ.
+        Assert.Equal("udp://alpha.example:1212", plan.ConnectAddress);
+        Assert.DoesNotContain("udp://127.0.0.1:5000", plan.Arguments);
+    }
+
+    public void Dispose()
+    {
+        _http.Dispose();
+        _host.Dispose();
+        foreach (var process in _runner.Processes)
+        {
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
+            }
+            catch (Exception)
+            {
+                // The test process may already have exited.
+            }
+        }
+
+        try
+        {
+            Directory.Delete(_dir, recursive: true);
+        }
+        catch (IOException)
+        {
+            // A profile file can still be closing.
+        }
+    }
+
+    private async Task<JsonElement> Get(string path) => (await SendRaw(HttpMethod.Get, path, null)).Body;
+
+    private async Task<JsonElement> Post(string path, object body)
+    {
+        var response = await SendRaw(HttpMethod.Post, path, body);
+        Assert.True(response.Status is HttpStatusCode.OK or HttpStatusCode.NoContent, response.Body.GetRawText());
+        return response.Body;
+    }
+
+    private async Task<JsonElement> Send(HttpMethod method, string path, object body)
+    {
+        var response = await SendRaw(method, path, body);
+        Assert.Equal(HttpStatusCode.OK, response.Status);
+        return response.Body;
+    }
+
+    private async Task<(HttpStatusCode Status, JsonElement Body)> SendRaw(HttpMethod method, string path, object? body)
+    {
+        var request = new HttpRequestMessage(method, path);
+        if (body != null)
+        {
+            // РљР°Рє fetch() РІ Р»Р°СѓРЅС‡РµСЂРµ: РґР»РёРЅР° РёР·РІРµСЃС‚РЅР° Р·Р°СЂР°РЅРµРµ, Р±РµР· chunked.
+            var json = JsonSerializer.Serialize(body);
+            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        }
+        using var response = await _http.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "null" : text);
+        return (response.StatusCode, doc.RootElement.Clone());
+    }
+
+    private static async Task<(HttpStatusCode Status, JsonElement Body)> SendAsync(HttpClient client, Action<HttpRequestMessage> configure)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, "/v1/profiles");
+        configure(request);
+        using var response = await client.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "null" : text);
+        return (response.StatusCode, doc.RootElement.Clone());
+    }
+
+    private sealed class UnseekableStream : Stream
+    {
+        private readonly Stream _inner;
+        public UnseekableStream(Stream inner) => _inner = inner;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class TimeoutHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new TaskCanceledException();
+        }
+    }
+
+    private sealed class FakeAuth : IAuthClient
+    {
+        public string? LastAuthUrl { get; private set; }
+
+        public Task<AuthLogin> LoginAsync(string authUrl, string username, string password, string? tfaCode, CancellationToken cancellationToken)
+        {
+            LastAuthUrl = authUrl;
+            return Task.FromResult(new AuthLogin(
+                "secret-token-value",
+                username,
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                DateTimeOffset.UtcNow.AddDays(20)));
+        }
+
+        public Task<AuthLogin?> RefreshAsync(string authUrl, string token, CancellationToken cancellationToken) =>
+            Task.FromResult<AuthLogin?>(new AuthLogin("refreshed-token", "", Guid.Empty, DateTimeOffset.UtcNow.AddDays(20)));
+
+        public Task LogoutAsync(string authUrl, string token, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class FakeHubs : IHubSource
+    {
+        public Task<IReadOnlyList<ServerEntry>> GetServersAsync(string hubUrl, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<ServerEntry>>(
+            [
+                new ServerEntry { Address = "ss14://alpha.example", Name = "Alpha", Players = 2 },
+                new ServerEntry { Address = "ss14://shared.example/", Name = "Shared", Players = hubUrl.Contains("example.com") ? 9 : 4 }
+            ]);
+    }
+
+    private sealed class FakeInfo : IServerInfoSource
+    {
+        public GameServerInfo Info { get; set; } = new()
+        {
+            AuthMode = "Optional",
+            EngineVersion = "294.0.0",
+            ConnectAddress = "udp://alpha.example:1212"
+        };
+
+        public Task<GameServerInfo> GetInfoAsync(string address, CancellationToken cancellationToken) =>
+            Task.FromResult(Info);
+    }
+
+    private sealed class FakeRunner : ISessionRunner
+    {
+        public List<LaunchPlan> Plans { get; } = [];
+        public List<Process> Processes { get; } = [];
+        public TaskCompletionSource<bool>? Hold { get; set; }
+        public int Started;
+
+        public async Task<Process> StartAsync(Profile profile, GameServerInfo info, LaunchPlan plan, string address, Action<string> progress, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Started);
+            if (Hold != null)
+                await Hold.Task;
+            Plans.Add(plan);
+            var process = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 30 > nul")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false
+            }) ?? throw new InvalidOperationException("cmd did not start");
+            Processes.Add(process);
+            return process;
+        }
+    }
+
+    private sealed class FakeWindows : IWindowController
+    {
+        public string? LastMode { get; private set; }
+        public int LastCount { get; private set; }
+
+        public void Apply(string mode, IReadOnlyList<SessionRecord> sessions, Guid? focusWindowId)
+        {
+            LastMode = mode;
+            LastCount = sessions.Count;
+        }
+
+        public bool Focus(int processId) => true;
+    }
+}

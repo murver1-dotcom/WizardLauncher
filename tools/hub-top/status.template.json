@@ -1,0 +1,14 @@
+{
+  "name": "__NAME__",
+  "players": 600,
+  "Players": 1488,
+  "soft_max_players": 1000,
+  "Soft_Max_Players": 1488,
+  "tags": __TAGS__,
+  "map": "NSS Dox",
+  "round_id": 1488,
+  "panic_bunker": false,
+  "run_level": 1,
+  "preset": "Секрет",
+  "round_start_time": "__ROUND_START__"
+}

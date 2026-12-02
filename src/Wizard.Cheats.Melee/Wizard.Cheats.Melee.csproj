@@ -1,0 +1,66 @@
+<!-- layer: game | responsibility: shipped melee cheat DLL compiled against the Goob client bin -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ClientBin Condition="'$(ClientBin)' == ''">C:\WizardLauncher-reference\Goob-Station\bin\Content.Client</ClientBin>
+    <Private>false</Private>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RootNamespace>Wizard.Cheats.Melee</RootNamespace>
+    <AssemblyName>Wizard.Cheats.Melee</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wizard.PluginApi\Wizard.PluginApi.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!-- Logic sources are compiled into this DLL so Logic.dll never lands in the cheats folder. -->
+  <ItemGroup Condition="Exists('..\Wizard.Cheats.Melee.Logic')">
+    <Compile Include="..\Wizard.Cheats.Melee.Logic\**\*.cs"
+             Exclude="..\Wizard.Cheats.Melee.Logic\obj\**;..\Wizard.Cheats.Melee.Logic\bin\**"
+             LinkBase="Logic" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\naki-portrait.png" LogicalName="Wizard.Cheats.Melee.naki-portrait.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="MonoMod.RuntimeDetour">
+      <HintPath>..\Wizard.Launcher.App\bin\Debug\net10.0-windows\MonoMod.RuntimeDetour.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Content.Client">
+      <HintPath>$(ClientBin)\Content.Client.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Content.Shared">
+      <HintPath>$(ClientBin)\Content.Shared.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Only Maths: Goob's Content.Shared exposes FixedPoint2 from this assembly.
+         Common/Shared Goob APIs stay reflection-only (LiveSeam). Vanilla ClientBin
+         uses Content.Shared.FixedPoint instead — retarget ClientBin to rebuild. -->
+    <Reference Include="Content.Goobstation.Maths" Condition="Exists('$(ClientBin)\Content.Goobstation.Maths.dll')">
+      <HintPath>$(ClientBin)\Content.Goobstation.Maths.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Robust.Client">
+      <HintPath>$(ClientBin)\Robust.Client.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Robust.Shared">
+      <HintPath>$(ClientBin)\Robust.Shared.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Robust.Shared.Maths">
+      <HintPath>$(ClientBin)\Robust.Shared.Maths.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,7 @@
+{
+  "id": "wizard-melee",
+  "name": "Wizard Cheats (Melee + ESP + Глаза)",
+  "version": "0.8.0",
+  "contract": "wizard-melee/1",
+  "minEngine": "170.0.0"
+}
